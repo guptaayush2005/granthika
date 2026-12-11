@@ -112,7 +112,7 @@ if FRONTEND_DIR.exists():
 
     @app.get("/")
     def serve_home():
-        return FileResponse(str(FRONTEND_DIR / "index.html"))
+        return FileResponse(str(FRONTEND_DIR / "login.html"))
 
     @app.get("/{page_path:path}")
     def serve_frontend_pages(page_path: str):
@@ -123,4 +123,4 @@ if FRONTEND_DIR.exists():
             return FileResponse(str(target))
         if target.is_dir() and (target / "index.html").is_file():
             return FileResponse(str(target / "index.html"))
-        return FileResponse(str(FRONTEND_DIR / "index.html"))
+        return FileResponse(str(FRONTEND_DIR / "login.html"))

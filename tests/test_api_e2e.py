@@ -395,6 +395,7 @@ def test_06_frontend_pages_waivers_lost_and_audit():
     # Verify all frontend pages & static assets serve HTTP 200
     for path in (
         "/",
+        "/index.html",
         "/opac.html",
         "/login.html",
         "/admin/index.html",
@@ -411,6 +412,7 @@ def test_06_frontend_pages_waivers_lost_and_audit():
     ):
         res = client.get(path)
         assert res.status_code == 200, f"Failed serving {path}"
+    assert "login-3d-card" in client.get("/").text
 
     # Verify fine waiver & audit logs as Library Admin
     adm_tok = login_as("libadmin", "LibAdmin@123")["access_token"]
