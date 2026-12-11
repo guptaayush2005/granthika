@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import List
@@ -55,7 +56,13 @@ class Settings(BaseSettings):
     @property
     def sqlalchemy_database_url(self) -> str:
         if self.DATABASE_URL:
-            return self.DATABASE_URL
+            url = self.DATABASE_URL.strip()
+            if url.startswith("mysql://"):
+                url = "mysql+pymysql://" + url[len("mysql://"):]
+            if "charset=" not in url and url.startswith("mysql+pymysql://"):
+                sep = "&" if "?" in url else "?"
+                url = f"{url}{sep}charset=utf8mb4"
+            return url
         pwd = quote_plus(self.DB_PASSWORD) if self.DB_PASSWORD else ""
         auth = f"{self.DB_USER}:{pwd}" if pwd else self.DB_USER
         return f"mysql+pymysql://{auth}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}?charset=utf8mb4"
@@ -66,6 +73,10 @@ class Settings(BaseSettings):
 
     @property
     def upload_path(self) -> Path:
+        if os.environ.get("VERCEL"):
+            p = Path("/tmp/granthika_uploads")
+            p.mkdir(parents=True, exist_ok=True)
+            return p
         p = Path(self.UPLOAD_DIR)
         if not p.is_absolute():
             p = (BASE_DIR / p).resolve()

@@ -1,0 +1,10 @@
+backend/.venv
+backend/.env
+.env
+.git
+__pycache__
+*.pyc
+*.db
+.pytest_cache
+uploads/barcodes/*.png
+uploads/qrcodes/*.png
