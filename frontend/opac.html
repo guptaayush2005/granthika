@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OPAC — Online Public Access Catalogue | GRANTHIKA</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="public-navbar">
+    <div style="display:flex;align-items:center;gap:12px;">
+      <a href="index.html" style="display:flex;align-items:center;gap:12px;color:#fff;">
+        <div class="brand-crest"><img src="assets/granthika-logo.jpg" alt="GRANTHIKA"></div>
+        <div>
+          <div style="font-weight:800;font-size:1rem;">GRANTHIKA OPAC</div>
+          <div style="font-size:0.7rem;color:var(--gold-400);">Online Public Access Catalogue</div>
+        </div>
+      </a>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <a href="index.html" class="btn btn-outline btn-sm" style="color:#fff;border-color:rgba(255,255,255,0.28);"><i class="fa-solid fa-house"></i> Home</a>
+      <button class="icon-btn" onclick="UI.toggleTheme()" title="Toggle Theme"><i data-theme-icon class="fa-solid fa-moon"></i></button>
+      <a id="opacAuthBtn" href="login.html" class="btn btn-gold btn-sm"><i class="fa-solid fa-right-to-bracket"></i> Sign In</a>
+    </div>
+  </header>
+
+  <main style="max-width:1280px;margin:24px auto;padding:0 22px 48px;">
+    <section class="card" style="margin-bottom:22px;background:linear-gradient(135deg,var(--navy-900),var(--navy-800));color:#fff;border-color:var(--gold-500);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+        <div>
+          <h1 style="font-size:1.45rem;font-weight:800;">Search Library Catalogue</h1>
+          <p style="font-size:0.84rem;color:#cbd5e1;">Public access search across books, reference works, theses, and rack locations — no login required.</p>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button id="toggleAdvBtn" type="button" class="btn btn-outline btn-sm" style="color:#fff;border-color:rgba(255,255,255,0.35);">
+            <i class="fa-solid fa-sliders"></i> Advanced Search
+          </button>
+        </div>
+      </div>
+
+      <form id="opacSearchForm" class="opac-search-grid">
+        <input id="opacQ" class="form-control" placeholder="Search by Title, Author, ISBN, ISSN, Call Number, DDC, or Publisher..." style="background:#fff;color:#0a192f;">
+        <select id="opacCategory" class="form-control" style="min-width:170px;background:#fff;color:#0a192f;">
+          <option value="">All Categories</option>
+        </select>
+        <button type="submit" class="btn btn-gold"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
+      </form>
+
+      <div id="advSearchPanel" class="hidden" style="margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.16);display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
+        <input id="advAuthor" class="form-control" placeholder="Author name">
+        <input id="advIsbn" class="form-control" placeholder="ISBN / ISSN">
+        <input id="advPublisher" class="form-control" placeholder="Publisher name">
+        <input id="advDdc" class="form-control" placeholder="DDC Classification (e.g. 005.1)">
+        <select id="advSubject" class="form-control"><option value="">All Subjects</option></select>
+        <select id="advSort" class="form-control">
+          <option value="recent">Sort: Recently Added</option>
+          <option value="popular">Sort: Popular Books</option>
+          <option value="title">Sort: Title A-Z</option>
+          <option value="year">Sort: Publication Year</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:#e2e8f0;">
+          <input id="advAvailOnly" type="checkbox"> Available Copies Only
+        </label>
+      </div>
+    </section>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-opac-tab="results"><i class="fa-solid fa-list"></i> Search Results (<span id="resCount">0</span>)</button>
+      <button class="tab-btn" data-opac-tab="new"><i class="fa-solid fa-sparkles"></i> New Arrivals</button>
+      <button class="tab-btn" data-opac-tab="popular"><i class="fa-solid fa-fire"></i> Popular Books</button>
+    </div>
+
+    <div id="opacResultsGrid" class="book-grid"></div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/opac.js"></script>
+</body>
+</html>

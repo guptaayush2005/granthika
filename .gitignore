@@ -1,0 +1,32 @@
+# Python & Virtual Environment
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+backend/.venv/
+.pytest_cache/
+*.egg-info/
+
+# Environment & Secrets (NEVER commit credentials)
+.env
+backend/.env
+*.log
+
+# Local Test Databases
+*.db
+*.sqlite3
+
+# Generated Runtime Uploads (keep directory structure)
+uploads/barcodes/*.png
+uploads/qrcodes/*.png
+uploads/covers/*
+uploads/digital/*
+uploads/receipts/*
+uploads/imports/*
+!uploads/**/.gitkeep
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

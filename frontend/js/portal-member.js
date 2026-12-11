@@ -1,0 +1,526 @@
+/* GRANTHIKA — Student & Faculty Self-Service Portal */
+
+let memberState = { user: null, currentTab: "dashboard" };
+
+const MEMBER_NAV = [
+  { id: "dashboard", label: "My Dashboard", icon: "fa-gauge-high" },
+  { id: "fine_timeline", label: "Fine Timeline", icon: "fa-hourglass-half" },
+  { id: "catalogue", label: "Search Catalogue", icon: "fa-magnifying-glass" },
+  { id: "issued", label: "My Issued Books", icon: "fa-book-bookmark" },
+  { id: "reservations", label: "Reservations", icon: "fa-clock" },
+  { id: "fines", label: "Fines & Payments", icon: "fa-indian-rupee-sign" },
+  { id: "digital", label: "Digital Library", icon: "fa-tablet-screen-button" },
+  { id: "card", label: "Membership Card", icon: "fa-id-card" },
+];
+
+document.addEventListener("DOMContentLoaded", async () => {
+  const token = AuthStore.getAccessToken();
+  if (!token) { window.location.href = appUrl("login.html"); return; }
+  try {
+    memberState.user = await apiFetch("/api/auth/me");
+    AuthStore.updateUser(memberState.user);
+  } catch {
+    AuthStore.clear();
+    window.location.href = appUrl("login.html");
+    return;
+  }
+
+  const u = memberState.user;
+  document.getElementById("topUserName").textContent = u.full_name;
+  document.getElementById("topUserRole").textContent = u.role_name;
+  document.getElementById("topUserAvatar").textContent = u.full_name.split(" ").map((x) => x[0]).slice(0, 2).join("").toUpperCase();
+
+  const navItems = [...MEMBER_NAV];
+  if (u.role_code === "faculty" || window.MEMBER_PORTAL_ROLE === "faculty") {
+    navItems.push({ id: "recommend", label: "Book Recommendations", icon: "fa-lightbulb" });
+  }
+
+  const navEl = document.getElementById("sidebarNav");
+  navEl.innerHTML = `<div class="nav-section-label">Member Services</div>` + navItems.map((n) => `
+    <button class="nav-item ${n.id === "dashboard" ? "active" : ""}" data-tab="${n.id}" onclick="switchMemberTab('${n.id}')">
+      <i class="fa-solid ${n.icon}"></i><span>${n.label}</span>
+    </button>
+  `).join("");
+
+  document.getElementById("globalSearchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      switchMemberTab("catalogue", e.target.value.trim());
+    }
+  });
+
+  UI.loadNotifications();
+  switchMemberTab("dashboard");
+});
+
+function switchMemberTab(tabId, queryPreset = "") {
+  memberState.currentTab = tabId;
+  document.querySelectorAll("#sidebarNav .nav-item").forEach((el) => el.classList.toggle("active", el.dataset.tab === tabId));
+  const activeBtn = document.querySelector(`#sidebarNav .nav-item[data-tab="${tabId}"]`);
+  document.getElementById("breadcrumbActive").textContent = activeBtn ? activeBtn.textContent.trim() : tabId;
+  document.getElementById("sidebar").classList.remove("open");
+
+  if (tabId === "dashboard") renderMemberDashboard();
+  else if (tabId === "fine_timeline") renderMemberFineTimeline();
+  else if (tabId === "catalogue") renderMemberCatalogue(queryPreset);
+  else if (tabId === "issued") renderMemberIssued();
+  else if (tabId === "reservations") renderMemberReservations();
+  else if (tabId === "fines") renderMemberFines();
+  else if (tabId === "digital") renderMemberDigital();
+  else if (tabId === "card") renderMemberCard();
+  else if (tabId === "recommend") renderFacultyRecommendations();
+}
+
+async function renderMemberDashboard() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading your personal library summary...");
+  try {
+    const [issues, reservations, fines, timelineData] = await Promise.all([
+      apiFetch("/api/circulation/issues"),
+      apiFetch("/api/circulation/reservations"),
+      apiFetch("/api/fines"),
+      apiFetch("/api/circulation/my-fine-timeline"),
+    ]);
+    const activeIssues = issues.filter((i) => i.status === "issued" || i.status === "overdue");
+    const overdueCount = activeIssues.filter((i) => i.status === "overdue").length;
+    const activeRes = reservations.filter((r) => r.status === "waiting" || r.status === "ready");
+    const pendingFine = fines.reduce((acc, f) => acc + Number(f.balance_amount || 0), 0);
+    const liveAccrued = Number(timelineData.summary?.accrued_live_fine || 0);
+
+    const fineAlertBanner = timelineData.summary?.overdue_loans > 0
+      ? `<div class="card" style="margin-bottom:18px;border-left:5px solid var(--danger);background:var(--danger-bg);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <strong style="color:var(--danger);font-size:1rem;"><i class="fa-solid fa-triangle-exclamation"></i> Fine Timeline Active!</strong>
+              <p style="font-size:0.86rem;margin-top:4px;">You have <strong>${timelineData.summary.overdue_loans}</strong> overdue book(s). Running accrued fine so far: <strong>${UI.fmtMoney(liveAccrued)}</strong> (Rate: ${UI.fmtMoney(timelineData.policy.fine_per_day)}/day).</p>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="switchMemberTab('fine_timeline')">Check Full Fine Timeline</button>
+          </div>
+        </div>`
+      : `<div class="card" style="margin-bottom:18px;border-left:5px solid var(--success);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <strong style="color:var(--success);font-size:0.95rem;"><i class="fa-solid fa-circle-check"></i> No Active Fine Timeline</strong>
+              <p style="font-size:0.84rem;color:var(--text-secondary);margin-top:3px;">All active loans are within due dates. Fine rate if overdue: ${UI.fmtMoney(timelineData.policy.fine_per_day)}/day (max cap ${UI.fmtMoney(timelineData.policy.max_fine_limit)}).</p>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick="switchMemberTab('fine_timeline')"><i class="fa-solid fa-hourglass-half"></i> View Fine Timeline</button>
+          </div>
+        </div>`;
+
+    root.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h1>Welcome, ${UI.escape(memberState.user.full_name)}</h1>
+          <p>Member ID: <strong>${UI.escape(memberState.user.member_code || "Pending")}</strong> &bull; ${UI.escape(memberState.user.role_name)}</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-gold" onclick="switchMemberTab('fine_timeline')"><i class="fa-solid fa-hourglass-half"></i> Check Fine Timeline</button>
+          <button class="btn btn-primary" onclick="switchMemberTab('catalogue')"><i class="fa-solid fa-search"></i> Find &amp; Reserve Books</button>
+        </div>
+      </div>
+
+      ${fineAlertBanner}
+
+      <div class="kpi-grid">
+        <div class="kpi-card"><div><div class="kpi-label">Active Loans</div><div class="kpi-value">${activeIssues.length}</div><div class="kpi-sub">${overdueCount} overdue</div></div><div class="kpi-icon"><i class="fa-solid fa-book"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Running Live Fine</div><div class="kpi-value">${UI.fmtMoney(liveAccrued)}</div><div class="kpi-sub">Assessed unpaid: ${UI.fmtMoney(pendingFine)}</div></div><div class="kpi-icon danger"><i class="fa-solid fa-hourglass-half"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Reservations</div><div class="kpi-value">${activeRes.length}</div><div class="kpi-sub">Active queue items</div></div><div class="kpi-icon gold"><i class="fa-solid fa-bookmark"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Reading History</div><div class="kpi-value">${issues.filter((i) => i.status === "returned").length}</div><div class="kpi-sub">Completed loans</div></div><div class="kpi-icon success"><i class="fa-solid fa-check-double"></i></div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title"><i class="fa-solid fa-clock-rotate-left"></i> Currently Borrowed Books &amp; Due Dates</span>
+          <button class="btn btn-sm btn-outline" onclick="switchMemberTab('issued')">Manage All</button>
+        </div>
+        ${activeIssues.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Issue No</th><th>Book Title</th><th>Accession</th><th>Due Date</th><th>Fine Timeline</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>${activeIssues.map((i) => `
+              <tr>
+                <td><strong>${UI.escape(i.issue_number)}</strong></td>
+                <td>${UI.escape(i.book_title)}</td>
+                <td>${UI.escape(i.accession_number)}</td>
+                <td>${UI.fmtDate(i.due_date)}</td>
+                <td>${i.days_overdue > 0 ? `<span class="badge badge-danger">Fine Active (${i.days_overdue}d &bull; ${UI.fmtMoney(i.estimated_fine)})</span>` : `<span class="badge badge-success">${i.days_remaining}d left</span>`}</td>
+                <td>${UI.statusBadge(i.status)}</td>
+                <td><button class="btn btn-sm btn-primary" onclick="renewMyBook(${i.id})"><i class="fa-solid fa-rotate"></i> Renew</button></td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("You have no active borrowed books right now.", "fa-book-open")}
+      </div>
+    `;
+  } catch (err) {
+    root.innerHTML = UI.emptyHtml(err.message, "fa-triangle-exclamation");
+  }
+}
+
+async function renderMemberFineTimeline() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Checking live fine timeline & due-date schedule...");
+  try {
+    const data = await apiFetch("/api/circulation/my-fine-timeline");
+    const pol = data.policy;
+    const sum = data.summary;
+
+    const cardsHtml = (data.timelines || []).map((t) => {
+      const stageBadge = t.timeline_stage === "fine_active"
+        ? `<span class="badge badge-danger">FINE TIMELINE STARTED (${t.days_overdue} DAYS OVERDUE)</span>`
+        : (t.timeline_stage === "due_soon"
+          ? `<span class="badge badge-warning">DUE SOON (${t.days_remaining} DAYS LEFT)</span>`
+          : `<span class="badge badge-success">SAFE (${t.days_remaining} DAYS LEFT BEFORE FINE)</span>`);
+      const barColor = t.timeline_stage === "fine_active" ? "var(--danger)" : (t.timeline_stage === "due_soon" ? "var(--warning)" : "var(--success)");
+
+      return `
+        <div class="card" style="margin-bottom:16px;border-left:5px solid ${barColor};">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:1.05rem;">${UI.escape(t.book_title)}</h3>
+              <small style="color:var(--text-muted);">Issue: <strong>${UI.escape(t.issue_number)}</strong> &bull; Accession: ${UI.escape(t.accession_number)}</small>
+            </div>
+            ${stageBadge}
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:var(--text-secondary);margin-bottom:4px;">
+              <span>Issued: <strong>${UI.fmtDate(t.issue_date)}</strong></span>
+              <span>Due Date: <strong>${UI.fmtDate(t.due_date)}</strong></span>
+              <span>Fine Starts: <strong>${UI.fmtDate(t.fine_starts_on)}</strong></span>
+            </div>
+            <div style="height:10px;border-radius:999px;background:var(--bg-surface-2);border:1px solid var(--border-color);overflow:hidden;">
+              <div style="height:100%;width:${t.progress_pct}%;background:${barColor};transition:width 0.3s ease;"></div>
+            </div>
+          </div>
+
+          <div class="form-grid" style="font-size:0.84rem;margin-bottom:12px;">
+            <div><strong>Fine Status:</strong> ${t.fine_started ? `<span style="color:var(--danger);font-weight:700;">Yes — Running at ${UI.fmtMoney(pol.fine_per_day)}/day</span>` : `<span style="color:var(--success);font-weight:700;">Not Started Yet</span>`}</div>
+            <div><strong>Accrued Live Fine:</strong> <strong style="color:${t.accrued_fine > 0 ? "var(--danger)" : "inherit"};">${UI.fmtMoney(t.accrued_fine)}</strong></div>
+            <div><strong>Action:</strong> ${t.can_renew && !t.fine_started ? `<button class="btn btn-sm btn-primary" onclick="renewMyBook(${t.issue_id})"><i class="fa-solid fa-rotate"></i> Renew Now</button>` : (t.can_renew ? `<button class="btn btn-sm btn-outline" onclick="renewMyBook(${t.issue_id})">Renew</button>` : `<span class="badge badge-neutral">Max Renewals Used</span>`)}</div>
+          </div>
+
+          <details style="font-size:0.8rem;">
+            <summary style="cursor:pointer;font-weight:700;color:var(--royal-500);">Next 5-Day Fine Projection</summary>
+            <div class="table-wrap" style="margin-top:8px;"><table class="data-table">
+              <thead><tr><th>Date</th><th>Days Overdue</th><th>Projected Fine</th></tr></thead>
+              <tbody>${(t.projection || []).map((p) => `
+                <tr><td>${UI.fmtDate(p.date)}</td><td>${p.days_overdue}</td><td><strong>${UI.fmtMoney(p.projected_fine)}</strong></td></tr>
+              `).join("")}</tbody>
+            </table></div>
+          </details>
+        </div>
+      `;
+    }).join("");
+
+    root.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h1>Live Fine &amp; Due-Date Timeline</h1>
+          <p>Check immediately whether any borrowed book has entered the overdue fine period</p>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="renderMemberFineTimeline()"><i class="fa-solid fa-rotate"></i> Refresh Live Status</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card"><div><div class="kpi-label">Active Loans</div><div class="kpi-value">${sum.active_loans}</div><div class="kpi-sub">${sum.overdue_loans} in fine period</div></div><div class="kpi-icon"><i class="fa-solid fa-book"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Running Live Fine</div><div class="kpi-value">${UI.fmtMoney(sum.accrued_live_fine)}</div><div class="kpi-sub">Accruing on active overdue</div></div><div class="kpi-icon danger"><i class="fa-solid fa-indian-rupee-sign"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Assessed Unpaid Fines</div><div class="kpi-value">${UI.fmtMoney(sum.assessed_unpaid_fine)}</div><div class="kpi-sub">Returned / pending dues</div></div><div class="kpi-icon gold"><i class="fa-solid fa-receipt"></i></div></div>
+        <div class="kpi-card"><div><div class="kpi-label">Category Fine Policy</div><div class="kpi-value">${UI.fmtMoney(pol.fine_per_day)}/day</div><div class="kpi-sub">Max cap: ${UI.fmtMoney(pol.max_fine_limit)}</div></div><div class="kpi-icon info"><i class="fa-solid fa-scale-balanced"></i></div></div>
+      </div>
+
+      ${cardsHtml || `<div class="card">${UI.emptyHtml("You have no active borrowed books — zero fine timeline active.", "fa-circle-check")}</div>`}
+    `;
+  } catch (err) {
+    root.innerHTML = UI.emptyHtml(err.message, "fa-triangle-exclamation");
+  }
+}
+
+async function renderMemberCatalogue(preset = "") {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = `
+    <div class="section-header"><div><h1>Search Library Catalogue</h1><p>Browse available titles, rack locations, and reserve directly</p></div></div>
+    <div class="card" style="margin-bottom:18px;">
+      <form id="memCatForm" style="display:flex;gap:10px;flex-wrap:wrap;">
+        <input id="memCatQ" class="form-control" style="flex:1;min-width:220px;" placeholder="Title, author, ISBN, DDC..." value="${UI.escape(preset)}">
+        <label style="display:flex;align-items:center;gap:6px;font-size:0.84rem;"><input id="memCatAvail" type="checkbox"> Available only</label>
+        <button type="submit" class="btn btn-primary"><i class="fa-solid fa-search"></i> Search</button>
+      </form>
+    </div>
+    <div id="memCatGrid" class="book-grid"></div>
+  `;
+  const run = async () => {
+    const grid = document.getElementById("memCatGrid");
+    grid.innerHTML = UI.loadingHtml("Searching catalogue...");
+    const qs = new URLSearchParams();
+    const q = document.getElementById("memCatQ").value.trim();
+    if (q) qs.set("q", q);
+    if (document.getElementById("memCatAvail").checked) qs.set("available_only", "true");
+    try {
+      const data = await apiFetch(`/api/opac/search?${qs.toString()}`);
+      if (!data.items.length) { grid.innerHTML = UI.emptyHtml("No matching books found."); return; }
+      grid.innerHTML = data.items.map((b) => `
+        <div class="book-card">
+          <div class="book-cover-box">
+            <span class="badge badge-gold" style="align-self:flex-start;">${UI.escape(b.ddc_number || "BOOK")}</span>
+            <div style="font-weight:700;">${UI.escape(b.title)}</div>
+          </div>
+          <div class="book-card-body">
+            <strong>${UI.escape(b.title)}</strong>
+            <span style="font-size:0.8rem;color:var(--text-secondary);">${UI.escape((b.authors || []).join(", ") || "-")}</span>
+            <span style="font-size:0.75rem;color:var(--text-muted);">Call: ${UI.escape(b.call_number || "-")} | Rack: ${UI.escape((b.locations || []).join(", ") || "-")}</span>
+          </div>
+          <div class="book-card-footer">
+            <span class="badge ${b.available_copies > 0 ? "badge-success" : "badge-danger"}">${b.available_copies}/${b.total_copies} Avail</span>
+            <button class="btn btn-sm btn-primary" onclick="reserveTitle(${b.id})">Reserve</button>
+          </div>
+        </div>
+      `).join("");
+    } catch (e) { grid.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+  };
+  document.getElementById("memCatForm").onsubmit = (e) => { e.preventDefault(); run(); };
+  run();
+}
+
+async function reserveTitle(bookId) {
+  try {
+    const res = await apiFetch("/api/circulation/reservations", { method: "POST", body: JSON.stringify({ book_id: bookId }) });
+    UI.toast(`Reserved! Ref ${res.reservation_number} (Queue #${res.queue_position})`, "success");
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderMemberIssued() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading borrowing & reading history...");
+  try {
+    const rows = await apiFetch("/api/circulation/issues");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>My Issued Books &amp; Reading History</h1><p>Renew active loans or download official circulation receipts</p></div></div>
+      <div class="card">
+        ${rows.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Issue No</th><th>Book Title</th><th>Accession</th><th>Issued</th><th>Due Date</th><th>Renewals</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${rows.map((i) => `
+              <tr>
+                <td><strong>${UI.escape(i.issue_number)}</strong></td>
+                <td>${UI.escape(i.book_title)}</td>
+                <td>${UI.escape(i.accession_number)}</td>
+                <td>${UI.fmtDate(i.issue_date)}</td>
+                <td>${UI.fmtDate(i.due_date)}</td>
+                <td>${i.renewal_count}</td>
+                <td>${UI.statusBadge(i.status)}</td>
+                <td style="display:flex;gap:6px;">
+                  ${(i.status === "issued" || i.status === "overdue") ? `<button class="btn btn-sm btn-primary" onclick="renewMyBook(${i.id})">Renew</button>` : ""}
+                  <button class="btn btn-sm btn-outline" onclick="downloadWithAuth('/api/circulation/issues/${i.id}/receipt/pdf','${i.issue_number}.pdf')"><i class="fa-solid fa-file-pdf"></i> Receipt</button>
+                </td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No circulation history yet.")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renewMyBook(issueId) {
+  try {
+    const res = await apiFetch("/api/circulation/renew", { method: "POST", body: JSON.stringify({ issue_id: issueId }) });
+    UI.toast(`Renewed! New due date: ${UI.fmtDate(res.new_due_date)}`, "success");
+    switchMemberTab(memberState.currentTab);
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderMemberReservations() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading your reservations...");
+  try {
+    const rows = await apiFetch("/api/circulation/reservations");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>My Book Reservations</h1><p>Track waiting list queue positions and pickup readiness</p></div></div>
+      <div class="card">
+        ${rows.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Reservation No</th><th>Book Title</th><th>Queue #</th><th>Reserved At</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>${rows.map((r) => `
+              <tr>
+                <td><strong>${UI.escape(r.reservation_number)}</strong></td>
+                <td>${UI.escape(r.book_title)}</td>
+                <td>#${r.queue_position}</td>
+                <td>${UI.fmtDateTime(r.reserved_at)}</td>
+                <td>${UI.statusBadge(r.status)}</td>
+                <td>${(r.status === "waiting" || r.status === "ready") ? `<button class="btn btn-sm btn-danger" onclick="cancelMyReservation(${r.id})">Cancel</button>` : "-"}</td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No reservations found.")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function cancelMyReservation(id) {
+  try {
+    await apiFetch(`/api/circulation/reservations/${id}/cancel`, { method: "POST" });
+    UI.toast("Reservation cancelled", "success");
+    renderMemberReservations();
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderMemberFines() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading fine & payment history...");
+  try {
+    const rows = await apiFetch("/api/fines");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>Fines &amp; Payment History</h1><p>View assessed charges, waivers, and download payment receipts</p></div></div>
+      <div class="card">
+        ${rows.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Fine No</th><th>Type</th><th>Reason</th><th>Amount</th><th>Paid</th><th>Waived</th><th>Balance</th><th>Status</th><th>Receipts</th></tr></thead>
+            <tbody>${rows.map((f) => `
+              <tr>
+                <td><strong>${UI.escape(f.fine_number)}</strong></td>
+                <td>${UI.escape(f.fine_type)}</td>
+                <td>${UI.escape(f.reason || "-")}</td>
+                <td>${UI.fmtMoney(f.amount)}</td>
+                <td>${UI.fmtMoney(f.paid_amount)}</td>
+                <td>${UI.fmtMoney(f.waived_amount)}</td>
+                <td><strong>${UI.fmtMoney(f.balance_amount)}</strong></td>
+                <td>${UI.statusBadge(f.status)}</td>
+                <td>${(f.payments || []).map((p) => `<button class="btn btn-sm btn-outline" onclick="downloadWithAuth('/api/fines/payments/${p.id}/receipt/pdf','${p.receipt_number}.pdf')">${UI.escape(p.receipt_number)}</button>`).join(" ") || "-"}</td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("Zero fines on your account!", "fa-face-smile")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renderMemberDigital() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading digital library repository...");
+  try {
+    const items = await apiFetch("/api/digital");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>Digital Library</h1><p>Licensed e-books, institutional PDFs, and academic repositories</p></div></div>
+      <div class="book-grid">
+        ${items.length ? items.map((d) => `
+          <div class="book-card">
+            <div class="book-cover-box" style="height:130px;">
+              <span class="badge badge-gold" style="align-self:flex-start;">${UI.escape(d.resource_type)}</span>
+              <div style="font-weight:700;">${UI.escape(d.title)}</div>
+            </div>
+            <div class="book-card-body">
+              <strong>${UI.escape(d.title)}</strong>
+              <span style="font-size:0.8rem;color:var(--text-secondary);">${UI.escape(d.author_names || "-")}</span>
+              <span style="font-size:0.75rem;color:var(--text-muted);">License: ${UI.escape(d.license_type.replace(/_/g, " "))}</span>
+            </div>
+            <div class="book-card-footer">
+              ${d.file_path && d.allow_download ? `<button class="btn btn-sm btn-primary" onclick="downloadWithAuth('/api/digital/${d.id}/download','resource_${d.id}.pdf')"><i class="fa-solid fa-download"></i> Download</button>` : ""}
+              ${d.external_url ? `<a href="${UI.escape(d.external_url)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open Link</a>` : ""}
+            </div>
+          </div>
+        `).join("") : UI.emptyHtml("No digital resources published yet.")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renderMemberCard() {
+  const root = document.getElementById("portalMain");
+  const mid = memberState.user.member_id;
+  if (!mid) { root.innerHTML = UI.emptyHtml("No linked membership profile found for your account.", "fa-id-card"); return; }
+  root.innerHTML = UI.loadingHtml("Generating digital membership card...");
+  try {
+    const card = await apiFetch(`/api/members/${mid}/card`);
+    root.innerHTML = `
+      <div class="section-header">
+        <div><h1>Digital Library Membership Card</h1><p>Present QR or Barcode at the circulation desk for rapid checkout</p></div>
+        <button class="btn btn-primary" onclick="downloadWithAuth('/api/members/${mid}/card/pdf','${card.member_code}_card.pdf')"><i class="fa-solid fa-file-pdf"></i> Download Card PDF</button>
+      </div>
+      <div class="card" style="max-width:620px;background:linear-gradient(135deg,var(--navy-950),var(--navy-800));color:#fff;border:2px solid var(--gold-500);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,0.14);padding-bottom:12px;margin-bottom:16px;">
+          <div>
+            <div style="font-size:0.74rem;color:var(--gold-400);letter-spacing:0.08em;">GRANTHIKA OFFICIAL PASS</div>
+            <h2 style="font-size:1.25rem;margin-top:2px;">${UI.escape(card.full_name)}</h2>
+          </div>
+          ${UI.statusBadge(card.status)}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;">
+          <div style="display:grid;gap:7px;font-size:0.86rem;">
+            <div><strong>Member ID:</strong> ${UI.escape(card.member_code)}</div>
+            <div><strong>Category:</strong> ${UI.escape(card.category_name)}</div>
+            <div><strong>Department:</strong> ${UI.escape(card.department_name || "-")}</div>
+            <div><strong>Enrollment / ID:</strong> ${UI.escape(card.enrollment_number || "-")}</div>
+            <div><strong>Borrowing Limit:</strong> ${card.max_books} Books (${card.loan_days} days)</div>
+            <div><strong>Valid Until:</strong> ${UI.fmtDate(card.expiry_date)}</div>
+          </div>
+          <div style="background:#fff;padding:10px;border-radius:10px;text-align:center;">
+            <img src="${UI.escape(apiAssetUrl(card.qr_code_url))}" alt="Member QR" style="width:120px;height:120px;display:block;">
+            <small style="color:#0a192f;font-weight:700;font-size:0.7rem;">${UI.escape(card.barcode)}</small>
+          </div>
+        </div>
+        <div style="margin-top:14px;background:#fff;padding:8px;border-radius:8px;text-align:center;">
+          <img src="${UI.escape(apiAssetUrl(card.barcode_url))}" alt="Member Barcode" style="max-height:54px;">
+        </div>
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renderFacultyRecommendations() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading faculty recommendations...");
+  try {
+    const reqs = await apiFetch("/api/acquisitions/requests");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>Faculty Book Recommendations</h1><p>Recommend new textbooks &amp; research titles for procurement</p></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-plus-circle"></i> Submit Purchase Recommendation</span></div>
+          <form id="facRecForm" style="display:grid;gap:10px;">
+            <div class="form-group"><label>Book Title</label><input id="frTitle" class="form-control" required></div>
+            <div class="form-group"><label>Author(s)</label><input id="frAuthor" class="form-control"></div>
+            <div class="form-grid">
+              <div class="form-group"><label>ISBN</label><input id="frIsbn" class="form-control"></div>
+              <div class="form-group"><label>Publisher</label><input id="frPub" class="form-control"></div>
+              <div class="form-group"><label>Quantity</label><input id="frQty" type="number" class="form-control" value="3" min="1"></div>
+              <div class="form-group"><label>Est. Price</label><input id="frPrice" type="number" step="0.01" class="form-control" value="1200"></div>
+            </div>
+            <div class="form-group"><label>Academic Justification</label><textarea id="frJust" class="form-control" rows="2" placeholder="Course syllabus / research lab requirement"></textarea></div>
+            <button type="submit" class="btn btn-primary">Submit Recommendation</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-list-check"></i> My Submitted Requests</span></div>
+          ${reqs.length ? `
+            <div class="table-wrap"><table class="data-table">
+              <thead><tr><th>Req No</th><th>Title</th><th>Qty</th><th>Status</th></tr></thead>
+              <tbody>${reqs.map((r) => `
+                <tr><td><strong>${UI.escape(r.request_number)}</strong></td><td>${UI.escape(r.title)}</td><td>${r.quantity}</td><td>${UI.statusBadge(r.status)}</td></tr>
+              `).join("")}</tbody>
+            </table></div>
+          ` : UI.emptyHtml("No recommendations submitted yet.")}
+        </div>
+      </div>
+    `;
+    document.getElementById("facRecForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/api/acquisitions/requests", {
+          method: "POST",
+          body: JSON.stringify({
+            title: document.getElementById("frTitle").value.trim(),
+            author_names: document.getElementById("frAuthor").value.trim() || null,
+            isbn: document.getElementById("frIsbn").value.trim() || null,
+            publisher_name: document.getElementById("frPub").value.trim() || null,
+            quantity: Number(document.getElementById("frQty").value || 1),
+            estimated_price: Number(document.getElementById("frPrice").value || 0),
+            justification: document.getElementById("frJust").value.trim() || null,
+          }),
+        });
+        UI.toast("Book recommendation submitted!", "success");
+        renderFacultyRecommendations();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}

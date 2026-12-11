@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GRANTHIKA — Advanced Library Automation &amp; Management System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="public-navbar">
+    <div style="display:flex;align-items:center;gap:12px;">
+      <div class="brand-crest"><img src="assets/granthika-logo.jpg" alt="GRANTHIKA"></div>
+      <div>
+        <div style="font-weight:800;font-size:1.05rem;letter-spacing:0.03em;">GRANTHIKA</div>
+        <div style="font-size:0.72rem;color:var(--gold-400);">Enterprise Institutional Library Automation System</div>
+      </div>
+    </div>
+    <nav style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <a href="opac.html" class="btn btn-outline" style="color:#fff;border-color:rgba(255,255,255,0.28);"><i class="fa-solid fa-magnifying-glass"></i> Public OPAC</a>
+      <button class="icon-btn" onclick="UI.toggleTheme()" title="Toggle Theme"><i data-theme-icon class="fa-solid fa-moon"></i></button>
+      <a id="navPortalBtn" href="login.html" class="btn btn-gold"><i class="fa-solid fa-right-to-bracket"></i> Sign In / Portal</a>
+    </nav>
+  </header>
+
+  <section class="hero-banner">
+    <div style="max-width:1200px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:32px;align-items:center;">
+      <div>
+        <span class="badge badge-gold" style="margin-bottom:14px;"><i class="fa-solid fa-shield-halved"></i> NIC e-Granthalaya Inspired Enterprise Platform</span>
+        <h1 class="font-serif" style="font-size:clamp(2rem,4vw,3.1rem);line-height:1.15;margin-bottom:16px;">
+          Unified Digital Knowledge &amp; Library Governance
+        </h1>
+        <p style="color:#cbd5e1;font-size:1.02rem;max-width:560px;margin-bottom:24px;">
+          Complete institutional library automation featuring MARC21 &amp; Dublin Core cataloguing, barcode/QR circulation, procurement workflows, serials tracking, digital repository, and real-time analytics.
+        </p>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;">
+          <a href="opac.html" class="btn btn-gold btn-lg"><i class="fa-solid fa-book-open"></i> Search Public OPAC</a>
+          <a href="login.html" class="btn btn-outline btn-lg" style="color:#fff;border-color:rgba(255,255,255,0.35);"><i class="fa-solid fa-id-card"></i> Member &amp; Staff Login</a>
+        </div>
+      </div>
+
+      <div class="glass-card" style="padding:24px;background:rgba(17,34,64,0.72);border-color:rgba(201,162,39,0.35);color:#fff;">
+        <h3 style="font-size:0.95rem;color:var(--gold-400);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:16px;">
+          <i class="fa-solid fa-chart-line"></i> Live Institutional Catalogue Snapshot
+        </h3>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px;">
+          <div style="padding:14px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);">
+            <div style="font-size:0.72rem;color:#94a3b8;">BIBLIO TITLES</div>
+            <div id="heroTitles" style="font-size:1.6rem;font-weight:800;">--</div>
+          </div>
+          <div style="padding:14px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);">
+            <div style="font-size:0.72rem;color:#94a3b8;">TOTAL COPIES</div>
+            <div id="heroCopies" style="font-size:1.6rem;font-weight:800;">--</div>
+          </div>
+          <div style="padding:14px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);">
+            <div style="font-size:0.72rem;color:#94a3b8;">AVAILABLE</div>
+            <div id="heroAvail" style="font-size:1.6rem;font-weight:800;color:#34d399;">--</div>
+          </div>
+        </div>
+        <form id="quickOpacForm" style="display:flex;gap:8px;">
+          <input id="quickOpacInput" class="form-control" placeholder="Quick OPAC search by title, author, ISBN, DDC..." style="background:rgba(255,255,255,0.95);color:#0a192f;">
+          <button type="submit" class="btn btn-gold"><i class="fa-solid fa-search"></i></button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <main style="max-width:1200px;margin:34px auto;padding:0 24px;">
+    <div class="section-header">
+      <div>
+        <h1>Institutional Portals &amp; Core Modules</h1>
+        <p>Role-based workspaces connected directly to MySQL &amp; FastAPI REST services</p>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:34px;">
+      <div class="card">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-globe"></i> Public OPAC Portal</span><span class="badge badge-success">No Login</span></div>
+        <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:14px;">Search books by title, author, ISBN, publisher, DDC, and shelf availability with MARC21 &amp; Dublin Core views.</p>
+        <a href="opac.html" class="btn btn-primary btn-sm">Launch OPAC <i class="fa-solid fa-arrow-right"></i></a>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-user-tie"></i> Admin &amp; Librarian Suites</span><span class="badge badge-gold">RBAC</span></div>
+        <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:14px;">Cataloguing, barcode circulation, fine waivers, procurement workflow, serials, stock audit &amp; PDF/Excel reports.</p>
+        <a href="login.html" class="btn btn-outline btn-sm">Staff Sign In <i class="fa-solid fa-arrow-right"></i></a>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-graduation-cap"></i> Student &amp; Faculty Portals</span><span class="badge badge-info">Self-Service</span></div>
+        <p style="font-size:0.86rem;color:var(--text-secondary);margin-bottom:14px;">Track due dates, renew &amp; reserve books, view digital library resources, download QR membership cards &amp; recommend titles.</p>
+        <a href="login.html" class="btn btn-outline btn-sm">Member Sign In <i class="fa-solid fa-arrow-right"></i></a>
+      </div>
+    </div>
+
+    <div class="section-header">
+      <div>
+        <h2>New Arrivals in Catalogue</h2>
+        <p>Latest accessioned books available across library wings</p>
+      </div>
+      <a href="opac.html" class="btn btn-outline btn-sm">View Full Catalogue</a>
+    </div>
+    <div id="homeNewArrivals" class="book-grid"></div>
+  </main>
+
+  <footer style="text-align:center;padding:24px;border-top:1px solid var(--border-color);color:var(--text-muted);font-size:0.82rem;">
+    &copy; 2026 GRANTHIKA &mdash; Dr. S. R. Ranganathan Central Library Automation Platform
+  </footer>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", async () => {
+      const user = AuthStore.getUser();
+      if (user && AuthStore.getAccessToken()) {
+        const btn = document.getElementById("navPortalBtn");
+        btn.href = AuthStore.portalPathForRole(user.role_code);
+        btn.innerHTML = `<i class="fa-solid fa-gauge-high"></i> Open ${UI.escape(user.role_name)} Portal`;
+      }
+
+      document.getElementById("quickOpacForm").onsubmit = (e) => {
+        e.preventDefault();
+        const q = document.getElementById("quickOpacInput").value.trim();
+        window.location.href = `opac.html${q ? `?q=${encodeURIComponent(q)}` : ""}`;
+      };
+
+      const grid = document.getElementById("homeNewArrivals");
+      grid.innerHTML = UI.loadingHtml("Loading new arrivals...");
+      try {
+        const data = await apiFetch("/api/opac/highlights", { skipAuth: true });
+        document.getElementById("heroTitles").textContent = data.stats.total_titles;
+        document.getElementById("heroCopies").textContent = data.stats.total_copies;
+        document.getElementById("heroAvail").textContent = data.stats.available_copies;
+
+        if (!data.new_arrivals.length) {
+          grid.innerHTML = UI.emptyHtml("No books catalogued yet.");
+          return;
+        }
+        grid.innerHTML = data.new_arrivals.slice(0, 4).map((b) => `
+          <div class="book-card">
+            <div class="book-cover-box">
+              ${b.cover_image_url ? `<img src="${UI.escape(apiAssetUrl(b.cover_image_url))}" alt="${UI.escape(b.title)}">` : `
+                <span class="badge badge-gold" style="align-self:flex-start;">${UI.escape(b.ddc_number || b.category_name || "BOOK")}</span>
+                <div style="font-weight:700;font-size:1rem;line-height:1.3;">${UI.escape(b.title)}</div>
+              `}
+            </div>
+            <div class="book-card-body">
+              <strong style="font-size:0.94rem;">${UI.escape(b.title)}</strong>
+              <span style="font-size:0.8rem;color:var(--text-secondary);">${UI.escape((b.authors || []).join(", ") || "Institutional Author")}</span>
+              <span style="font-size:0.75rem;color:var(--text-muted);">ISBN: ${UI.escape(b.isbn13 || b.isbn10 || "-")} | Call: ${UI.escape(b.call_number || "-")}</span>
+            </div>
+            <div class="book-card-footer">
+              <span class="badge ${b.available_copies > 0 ? "badge-success" : "badge-danger"}">${b.available_copies}/${b.total_copies} Available</span>
+              <a href="opac.html?book_id=${b.id}" class="btn btn-sm btn-outline">Details</a>
+            </div>
+          </div>
+        `).join("");
+      } catch (err) {
+        grid.innerHTML = UI.emptyHtml("Unable to load catalogue snapshot. Ensure backend & MySQL are running.", "fa-database");
+      }
+    });
+  </script>
+</body>
+</html>

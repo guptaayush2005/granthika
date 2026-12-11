@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Faculty Research &amp; Library Portal | GRANTHIKA</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-crest"><img src="../assets/granthika-logo.jpg" alt="GRANTHIKA"></div>
+        <div class="brand-text">
+          <h2>GRANTHIKA</h2>
+          <span>Faculty Portal</span>
+        </div>
+      </div>
+      <nav id="sidebarNav" class="sidebar-nav"></nav>
+      <div class="sidebar-footer">
+        <a href="../opac.html" style="color:var(--gold-400);display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-globe"></i> Public OPAC</a>
+      </div>
+    </aside>
+
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" onclick="document.getElementById('sidebar').classList.toggle('open')"><i class="fa-solid fa-bars"></i></button>
+          <div class="global-search-box">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input id="globalSearchInput" placeholder="Search catalogue & journals...">
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-btn" onclick="UI.toggleTheme()"><i data-theme-icon class="fa-solid fa-moon"></i></button>
+          <button class="icon-btn" onclick="document.getElementById('notifDropdown').classList.toggle('open')">
+            <i class="fa-solid fa-bell"></i>
+            <span id="notifCountDot" class="notif-dot hidden">0</span>
+          </button>
+          <div class="user-pill" onclick="UI.openProfileModal()">
+            <div id="topUserAvatar" class="user-avatar">FC</div>
+            <div style="font-size:0.8rem;line-height:1.2;">
+              <div id="topUserName" style="font-weight:700;">Faculty</div>
+              <div id="topUserRole" style="font-size:0.68rem;color:var(--text-muted);">Faculty</div>
+            </div>
+          </div>
+          <button class="icon-btn" onclick="UI.logout()" title="Logout"><i class="fa-solid fa-right-from-bracket"></i></button>
+        </div>
+      </header>
+
+      <div id="notifDropdown" class="dropdown-panel glass-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <strong>Notifications</strong>
+          <button class="btn btn-sm btn-outline" onclick="UI.markAllNotifsRead()">Mark all read</button>
+        </div>
+        <div id="notifList"></div>
+      </div>
+
+      <main class="page-content">
+        <div class="breadcrumbs">
+          <a href="../index.html">Home</a> <i class="fa-solid fa-chevron-right" style="font-size:0.65rem;"></i>
+          <span>Faculty Portal</span> <i class="fa-solid fa-chevron-right" style="font-size:0.65rem;"></i>
+          <strong id="breadcrumbActive">Faculty Dashboard</strong>
+        </div>
+        <div id="portalMain"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="../js/api.js"></script>
+  <script src="../js/ui.js"></script>
+  <script>window.MEMBER_PORTAL_ROLE = "faculty";</script>
+  <script src="../js/portal-member.js"></script>
+</body>
+</html>
