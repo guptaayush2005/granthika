@@ -53,7 +53,10 @@ def setup_test_db():
     if TEST_DB_URL.startswith("sqlite:///"):
         db_file = Path(TEST_DB_URL.replace("sqlite:///", ""))
         if db_file.exists():
-            db_file.unlink()
+            try:
+                db_file.unlink()
+            except PermissionError:
+                pass
 
 
 client = TestClient(app)
@@ -386,6 +389,9 @@ def test_05_acquisitions_serials_digital_inventory_and_reports():
 
 
 def test_06_frontend_pages_waivers_lost_and_audit():
+    assert client.get("/api/health").status_code == 200
+    assert client.head("/api/health").status_code == 200
+
     # Verify all frontend pages & static assets serve HTTP 200
     for path in (
         "/",

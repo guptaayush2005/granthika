@@ -90,7 +90,7 @@ async def db_operational_error_handler(request: Request, exc: OperationalError):
     )
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health_check():
     db_status = check_db_connection()
     return {
