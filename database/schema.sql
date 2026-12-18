@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at TIMESTAMP NULL,
     google_sub VARCHAR(255) NULL UNIQUE,
     auth_provider VARCHAR(30) NOT NULL DEFAULT 'local',
+    is_permanent_active BOOLEAN NOT NULL DEFAULT TRUE,
+    access_expires_at TIMESTAMP NULL,
     password_reset_token VARCHAR(255) NULL,
     password_reset_expires_at TIMESTAMP NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

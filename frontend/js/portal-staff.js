@@ -2086,6 +2086,27 @@ function exportRep(fmt) {
 }
 
 /* ==================== 11. ADMIN RBAC, AUDIT LOGS & SETTINGS ==================== */
+function renderUserValidityBadge(u) {
+  if (u.is_permanent_active) {
+    return '<span class="badge badge-success"><i class="fa-solid fa-infinity"></i> Permanent</span>';
+  }
+  if (!u.access_expires_at) {
+    return '<span class="badge badge-warning">24h on 1st Sign-In</span>';
+  }
+  const iso = String(u.access_expires_at).endsWith("Z") ? u.access_expires_at : `${u.access_expires_at}Z`;
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) {
+    return '<span class="badge badge-danger">24h / Trial Expired</span>';
+  }
+  const totalMins = Math.floor(ms / 60000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs <= 48) {
+    return `<span class="badge badge-warning">${hrs}h ${mins}m left</span>`;
+  }
+  return `<span class="badge badge-info">Till ${UI.fmtDate(iso)}</span>`;
+}
+
 async function renderUsersAdminModule() {
   const root = document.getElementById("portalMain");
   root.innerHTML = UI.loadingHtml("Loading users & RBAC matrix...");
@@ -2093,12 +2114,12 @@ async function renderUsersAdminModule() {
     const [users, roles] = await Promise.all([apiFetch("/api/admin/users"), apiFetch("/api/admin/roles")]);
     root.innerHTML = `
       <div class="section-header">
-        <div><h1>User Management &amp; RBAC</h1><p>Approve self-registrations, provision staff accounts, and inspect role permissions</p></div>
+        <div><h1>User Management &amp; RBAC</h1><p>Approve self-registrations, manage 24h trial / timeline activation, and inspect role permissions</p></div>
         <button class="btn btn-primary" onclick="openCreateUserModal()"><i class="fa-solid fa-user-plus"></i> Create User</button>
       </div>
       <div class="card" style="margin-bottom:18px;">
         <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Username</th><th>Full Name</th><th>Email</th><th>Role</th><th>Approval</th><th>Active</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Username</th><th>Full Name</th><th>Email</th><th>Role</th><th>Approval</th><th>Access Validity</th><th>Active</th><th>Actions</th></tr></thead>
           <tbody>${users.map((u) => `
             <tr>
               <td><strong>${UI.escape(u.username)}</strong></td>
@@ -2106,8 +2127,10 @@ async function renderUsersAdminModule() {
               <td>${UI.escape(u.email)}</td>
               <td><span class="badge badge-info">${UI.escape(u.role_name)}</span></td>
               <td>${u.is_approved ? '<span class="badge badge-success">Approved</span>' : '<span class="badge badge-warning">Pending</span>'}</td>
+              <td>${renderUserValidityBadge(u)}</td>
               <td>${u.is_active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-danger">Disabled</span>'}</td>
-              <td style="display:flex;gap:5px;">
+              <td style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-primary" onclick="openActivateTimelineModal(${u.id}, '${UI.escape(u.full_name)}')"><i class="fa-solid fa-bolt"></i> ${u.is_permanent_active ? "Timeline" : "Activate"}</button>
                 ${!u.is_approved ? `<button class="btn btn-sm btn-success" onclick="approveUser(${u.id})">Approve</button>` : ""}
                 <button class="btn btn-sm btn-outline" onclick="toggleUserActive(${u.id})">${u.is_active ? "Disable" : "Enable"}</button>
               </td>
@@ -2170,6 +2193,72 @@ async function approveUser(id) {
     UI.toast("User approved", "success");
     renderUsersAdminModule();
   } catch (e) { UI.toast(e.message, "error"); }
+}
+
+function openActivateTimelineModal(userId, fullName) {
+  UI.openModal(`<i class="fa-solid fa-bolt"></i> Activate Account: ${UI.escape(fullName)}`, `
+    <form id="activateTimelineForm" style="display:grid;gap:12px;">
+      <p style="font-size:0.86rem;color:var(--text-secondary);">
+        Choose how long this member's ID &amp; password should remain valid, or select <strong>Permanent (Always Active)</strong> for lifetime access.
+      </p>
+      <div class="form-group">
+        <label>Activation Timeline *</label>
+        <select id="actTimelinePreset" class="form-control" onchange="toggleCustomTimelineFields()">
+          <option value="permanent">Permanent / Always Active (Humesha ke liye)</option>
+          <option value="hours:24">24 Hours (1 Day Trial)</option>
+          <option value="days:7">7 Days (1 Week)</option>
+          <option value="days:30">30 Days (1 Month)</option>
+          <option value="days:180">180 Days (6 Months)</option>
+          <option value="days:365">365 Days (1 Year)</option>
+          <option value="custom">Custom Hours / Days...</option>
+        </select>
+      </div>
+      <div id="customTimelineBox" class="form-grid hidden">
+        <div class="form-group">
+          <label>Unit</label>
+          <select id="actCustomUnit" class="form-control">
+            <option value="days">Days</option>
+            <option value="hours">Hours</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Duration Value</label>
+          <input id="actCustomVal" type="number" min="1" max="3650" value="30" class="form-control">
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary"><i class="fa-solid fa-circle-check"></i> Confirm &amp; Activate</button>
+      </div>
+    </form>
+  `);
+  window.toggleCustomTimelineFields = () => {
+    const val = document.getElementById("actTimelinePreset").value;
+    document.getElementById("customTimelineBox").classList.toggle("hidden", val !== "custom");
+  };
+  document.getElementById("activateTimelineForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const preset = document.getElementById("actTimelinePreset").value;
+    let payload = { mode: "permanent" };
+    if (preset === "custom") {
+      payload = {
+        mode: document.getElementById("actCustomUnit").value,
+        duration_value: Number(document.getElementById("actCustomVal").value || 30),
+      };
+    } else if (preset !== "permanent") {
+      const [mode, val] = preset.split(":");
+      payload = { mode, duration_value: Number(val) };
+    }
+    try {
+      const res = await apiFetch(`/api/admin/users/${userId}/activate`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      UI.closeModal();
+      UI.toast(res.message || "User activated!", "success");
+      renderUsersAdminModule();
+    } catch (err) { UI.toast(err.message, "error"); }
+  };
 }
 
 async function toggleUserActive(id) {

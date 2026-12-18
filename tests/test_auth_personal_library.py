@@ -386,3 +386,66 @@ def test_personal_library_user_data_isolation():
     # User B must be blocked (403) from deleting User A's private records
     assert c_b.delete(f"/api/personal/saved-books/{saved_id}", headers=h_b).status_code == 403
     assert c_b.delete(f"/api/personal/reading-history/{rh_id}", headers=h_b).status_code == 403
+
+
+def test_24h_trial_expiry_and_admin_timeline_activation():
+    c = make_client()
+    em = "trial24h@example.com"
+    reg = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Trial Reader",
+            "email": em,
+            "password": "Password@123",
+            "confirm_password": "Password@123",
+            "send_otp": True,
+        },
+    )
+    assert reg.status_code == 200
+    uid = reg.json()["user_id"]
+    otp = reg.json()["dev_otp"]
+
+    ver = c.post("/api/auth/verify-otp", json={"email": em, "otp": otp, "purpose": "register"})
+    assert ver.status_code == 200
+    u_info = ver.json()["user"]
+    tok = ver.json()["access_token"]
+    assert u_info["is_permanent_active"] is False
+    assert u_info["access_expires_at"] is not None
+
+    # Member works inside 24h window
+    assert c.get("/api/personal/dashboard", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+
+    # Simulate 24h expiry -> both existing token & fresh login must be blocked (403)
+    db = TestingSessionLocal()
+    try:
+        u = db.get(User, uid)
+        u.access_expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
+        db.commit()
+    finally:
+        db.close()
+
+    assert c.get("/api/personal/dashboard", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
+    assert c.post("/api/auth/login", json={"username_or_email": em, "password": "Password@123"}).status_code == 403
+
+    # Admin activates with 7-day timeline
+    adm_tok = c.post("/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}).json()["access_token"]
+    act_7d = c.post(
+        f"/api/admin/users/{uid}/activate",
+        headers={"Authorization": f"Bearer {adm_tok}"},
+        json={"mode": "days", "duration_value": 7},
+    )
+    assert act_7d.status_code == 200
+    assert act_7d.json()["is_permanent_active"] is False
+    assert act_7d.json()["access_expires_at"] is not None
+    assert c.post("/api/auth/login", json={"username_or_email": em, "password": "Password@123"}).status_code == 200
+
+    # Admin activates permanently (humesha ke liye)
+    act_perm = c.post(
+        f"/api/admin/users/{uid}/activate",
+        headers={"Authorization": f"Bearer {adm_tok}"},
+        json={"mode": "permanent"},
+    )
+    assert act_perm.status_code == 200
+    assert act_perm.json()["is_permanent_active"] is True
+    assert act_perm.json()["access_expires_at"] is None
+    assert c.post("/api/auth/login", json={"username_or_email": em, "password": "Password@123"}).status_code == 200

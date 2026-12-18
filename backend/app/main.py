@@ -48,6 +48,8 @@ def _sync_mysql_auth_and_personal_tables() -> None:
         for col_name, alter_sql in [
             ("google_sub", "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255) NULL"),
             ("auth_provider", "ALTER TABLE users ADD COLUMN auth_provider VARCHAR(30) NOT NULL DEFAULT 'local'"),
+            ("is_permanent_active", "ALTER TABLE users ADD COLUMN is_permanent_active BOOLEAN NOT NULL DEFAULT TRUE"),
+            ("access_expires_at", "ALTER TABLE users ADD COLUMN access_expires_at DATETIME NULL"),
         ]:
             has_col = conn.execute(
                 text(

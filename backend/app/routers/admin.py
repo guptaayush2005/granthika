@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_
@@ -16,9 +17,10 @@ from app.models.core import (
     User,
 )
 from app.models.membership import Member
-from app.schemas.auth import AdminCreateUserRequest
+from app.schemas.auth import AdminActivateUserRequest, AdminCreateUserRequest
 from app.schemas.operations import SettingUpdateRequest
 from app.services.audit_service import log_audit
+from app.services.notification_service import create_notification
 from app.utils.deps import ADMIN_ROLES, get_current_user, require_roles
 from app.utils.security import hash_password
 
@@ -56,6 +58,9 @@ def list_users(
             "branch_id": u.branch_id,
             "is_active": u.is_active,
             "is_approved": u.is_approved,
+            "is_verified": u.is_verified,
+            "is_permanent_active": getattr(u, "is_permanent_active", True),
+            "access_expires_at": getattr(u, "access_expires_at", None),
             "last_login_at": u.last_login_at,
             "created_at": u.created_at,
         }
@@ -92,6 +97,8 @@ def create_user(
         is_active=payload.is_active,
         is_approved=payload.is_approved,
         is_verified=True,
+        is_permanent_active=True,
+        access_expires_at=None,
     )
     db.add(new_user)
     db.flush()
@@ -136,6 +143,73 @@ def toggle_user_active(
     log_audit(db, action="USER_STATUS_TOGGLED", module="admin", user=admin, entity_type="user", entity_id=user_id, details={"is_active": target.is_active}, request=request)
     db.commit()
     return {"id": target.id, "is_active": target.is_active}
+
+
+@router.post("/users/{user_id}/activate")
+def activate_user_with_timeline(
+    user_id: int,
+    payload: AdminActivateUserRequest,
+    request: Request,
+    admin: User = Depends(require_roles(ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    target.is_active = True
+    target.is_approved = True
+    target.is_verified = True
+
+    if payload.mode == "permanent":
+        target.is_permanent_active = True
+        target.access_expires_at = None
+        timeline_label = "Lifetime / Permanent (Always Active)"
+    elif payload.mode == "hours":
+        target.is_permanent_active = False
+        target.access_expires_at = now + timedelta(hours=int(payload.duration_value or 24))
+        timeline_label = f"{payload.duration_value} Hour(s) (until {target.access_expires_at.strftime('%d %b %Y %H:%M UTC')})"
+    else:
+        target.is_permanent_active = False
+        target.access_expires_at = now + timedelta(days=int(payload.duration_value or 30))
+        timeline_label = f"{payload.duration_value} Day(s) (until {target.access_expires_at.strftime('%d %b %Y')})"
+
+    member = db.query(Member).filter(Member.user_id == target.id).first()
+    if member:
+        member.status = "active"
+        if payload.mode == "permanent":
+            member.expiry_date = (now + timedelta(days=3650)).date()
+        elif payload.mode == "days" and target.access_expires_at:
+            member.expiry_date = target.access_expires_at.date()
+
+    create_notification(
+        db,
+        user_id=target.id,
+        title="Library Account Activated",
+        message=f"Your GRANTHIKA account has been activated by Admin. Validity: {timeline_label}.",
+        notification_type="system",
+        email_to=target.email,
+    )
+    log_audit(
+        db,
+        action="USER_ACTIVATED_TIMELINE",
+        module="admin",
+        user=admin,
+        entity_type="user",
+        entity_id=user_id,
+        details={"mode": payload.mode, "duration_value": payload.duration_value, "access_expires_at": str(target.access_expires_at)},
+        request=request,
+    )
+    db.commit()
+    return {
+        "id": target.id,
+        "is_active": target.is_active,
+        "is_approved": target.is_approved,
+        "is_permanent_active": target.is_permanent_active,
+        "access_expires_at": target.access_expires_at,
+        "message": f"Account activated: {timeline_label}",
+    }
 
 
 @router.put("/users/{user_id}/role")

@@ -126,6 +126,8 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
     auth_provider: Mapped[str] = mapped_column(String(30), default="local", nullable=False)
+    is_permanent_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     password_reset_token: Mapped[str | None] = mapped_column(String(255))
     password_reset_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)

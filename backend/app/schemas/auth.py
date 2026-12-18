@@ -83,6 +83,17 @@ class AdminCreateUserRequest(BaseModel):
     is_active: bool = True
 
 
+class AdminActivateUserRequest(BaseModel):
+    mode: str = Field(default="permanent", pattern=r"^(permanent|hours|days)$")
+    duration_value: Optional[int] = Field(None, ge=1, le=3650)
+
+    @model_validator(mode="after")
+    def validate_duration(self):
+        if self.mode in ("hours", "days") and not self.duration_value:
+            raise ValueError("Please enter a timeline duration for temporary activation")
+        return self
+
+
 class UserSummary(BaseModel):
     id: int
     username: str
@@ -96,6 +107,8 @@ class UserSummary(BaseModel):
     is_approved: bool
     is_verified: bool = True
     auth_provider: str = "local"
+    is_permanent_active: bool = True
+    access_expires_at: Optional[datetime] = None
     member_id: Optional[int] = None
     member_code: Optional[str] = None
     permissions: List[str] = []

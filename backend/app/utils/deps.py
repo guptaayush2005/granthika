@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import secrets
 from typing import Callable, Iterable, Optional
 from fastapi import Depends, HTTPException, Request, status
@@ -64,6 +65,16 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email verification pending")
     if not user.is_approved:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is pending admin approval")
+    if not getattr(user, "is_permanent_active", True) and getattr(user, "access_expires_at", None):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        exp = user.access_expires_at
+        if exp.tzinfo is not None:
+            exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+        if exp <= now:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your 24-hour / timed access has expired. Contact Library Admin to activate your account.",
+            )
     return user
 
 

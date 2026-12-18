@@ -124,7 +124,12 @@ async function renderMemberDashboard() {
       <div class="section-header">
         <div>
           <h1>Welcome, ${UI.escape(memberState.user.full_name)}</h1>
-          <p>Member ID: <strong>${UI.escape(memberState.user.member_code || "Pending")}</strong> &bull; ${UI.escape(memberState.user.role_name)}</p>
+          <p>
+            Member ID: <strong>${UI.escape(memberState.user.member_code || "Pending")}</strong> &bull; ${UI.escape(memberState.user.role_name)} &bull;
+            ${memberState.user.is_permanent_active
+              ? '<span class="badge badge-success"><i class="fa-solid fa-infinity"></i> Lifetime Active</span>'
+              : `<span class="badge badge-warning"><i class="fa-regular fa-clock"></i> Temporary Access till ${UI.fmtDateTime(memberState.user.access_expires_at)}</span>`}
+          </p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-outline" onclick="switchMemberTab('donate_book')"><i class="fa-solid fa-hand-holding-heart"></i> Donate a Book</button>

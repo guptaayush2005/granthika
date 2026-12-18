@@ -88,6 +88,8 @@ def _build_user_summary(user: User, db: Session) -> UserSummary:
         is_approved=user.is_approved,
         is_verified=user.is_verified,
         auth_provider=getattr(user, "auth_provider", "local") or "local",
+        is_permanent_active=getattr(user, "is_permanent_active", True),
+        access_expires_at=getattr(user, "access_expires_at", None),
         member_id=member.id if member else None,
         member_code=member.member_code if member else None,
         permissions=perms,
@@ -360,7 +362,27 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
             detail="Your account is awaiting administrator approval",
         )
 
-    user.last_login_at = _utc_now_naive()
+    now = _utc_now_naive()
+    if not getattr(user, "is_permanent_active", True):
+        if user.access_expires_at is None:
+            # 24-hour temporary validity starts on first sign-in until Admin activates permanently or with timeline
+            user.access_expires_at = now + timedelta(hours=24)
+        elif _as_naive_utc(user.access_expires_at) <= now:
+            log_audit(
+                db,
+                user=user,
+                action="auth.login_expired",
+                module="authentication",
+                status="failure",
+                request=request,
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your 24-hour / timed library access has expired. Please ask the Library Admin to activate your account.",
+            )
+
+    user.last_login_at = now
     _ensure_user_profile_and_member(db, user, db.get(Role, user.role_id).code if user.role_id else "student")
     log_audit(db, user=user, action="auth.login", module="authentication", status="success", request=request)
     db.commit()
@@ -402,6 +424,8 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         is_active=True,
         is_approved=(False if (require_approval and not use_otp_flow) else (False if use_otp_flow else True)),
         is_verified=not use_otp_flow,
+        is_permanent_active=False,
+        access_expires_at=None,
         auth_provider="local",
     )
     db.add(user)
@@ -506,7 +530,10 @@ def verify_otp(payload: OtpVerifyRequest, request: Request, response: Response, 
         user.is_verified = True
         user.is_approved = True
         user.is_active = True
-        user.last_login_at = _utc_now_naive()
+        now = _utc_now_naive()
+        if not getattr(user, "is_permanent_active", True) and user.access_expires_at is None:
+            user.access_expires_at = now + timedelta(hours=24)
+        user.last_login_at = now
         member = db.query(Member).filter(Member.user_id == user.id).first()
         if member and member.status == "pending":
             member.status = "active"
@@ -820,6 +847,8 @@ async def google_oauth_callback(
             is_active=True,
             is_approved=True,
             is_verified=True,
+            is_permanent_active=False,
+            access_expires_at=_utc_now_naive() + timedelta(hours=24),
             last_login_at=_utc_now_naive(),
         )
         db.add(user)
