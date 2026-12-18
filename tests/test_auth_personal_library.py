@@ -1,0 +1,380 @@
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+sys.path.insert(0, str(BACKEND_DIR))
+
+TEST_DB_URL = "sqlite:///./test_auth_personal.db"
+os.environ["DATABASE_URL"] = TEST_DB_URL
+os.environ["RATE_LIMIT_REQUESTS"] = "5000"
+
+from app.database import Base, get_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import OtpVerification, User  # noqa: E402
+from app.routers import auth as auth_router  # noqa: E402
+from app.services.seed_service import ensure_seed_data  # noqa: E402
+
+connect_args = {"check_same_thread": False}
+test_engine = create_engine(TEST_DB_URL, connect_args=connect_args)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_auth_test_db():
+    prev_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    db = TestingSessionLocal()
+    try:
+        ensure_seed_data(db)
+    finally:
+        db.close()
+    yield
+    if prev_override is not None:
+        app.dependency_overrides[get_db] = prev_override
+    else:
+        app.dependency_overrides.pop(get_db, None)
+    Base.metadata.drop_all(bind=test_engine)
+    test_engine.dispose()
+    db_file = Path("test_auth_personal.db")
+    if db_file.exists():
+        try:
+            db_file.unlink()
+        except PermissionError:
+            pass
+
+
+def make_client() -> TestClient:
+    return TestClient(app)
+
+
+def test_registration_validation_duplicate_and_otp_lifecycle():
+    c = make_client()
+
+    # Password mismatch rejected
+    bad = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Mismatch User",
+            "email": "mismatch@example.com",
+            "password": "Password@123",
+            "confirm_password": "Password@999",
+            "send_otp": True,
+        },
+    )
+    assert bad.status_code == 422
+
+    # Valid OTP registration
+    reg = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Ananya Verma",
+            "email": "ananya.verma@example.com",
+            "phone": "+919876543210",
+            "password": "Password@123",
+            "confirm_password": "Password@123",
+            "role_code": "student",
+            "send_otp": True,
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    reg_data = reg.json()
+    assert reg_data["otp_required"] is True
+    otp_code = reg_data["dev_otp"]
+    assert len(otp_code) == 6
+
+    # Duplicate email prevented
+    dup = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Another Name",
+            "email": "ananya.verma@example.com",
+            "password": "Password@123",
+            "confirm_password": "Password@123",
+            "send_otp": True,
+        },
+    )
+    assert dup.status_code == 400
+
+    # Password & OTP must NOT be stored in plain text
+    db = TestingSessionLocal()
+    try:
+        user_row = db.query(User).filter(User.email == "ananya.verma@example.com").first()
+        assert user_row is not None
+        assert user_row.password_hash.startswith("$2")
+        assert user_row.is_verified is False
+
+        otp_row = db.query(OtpVerification).filter(OtpVerification.email == "ananya.verma@example.com").first()
+        assert otp_row is not None
+        assert otp_row.otp_hash != otp_code
+        assert len(otp_row.otp_hash) == 64  # HMAC-SHA256 hex digest
+    finally:
+        db.close()
+
+    # Login blocked before OTP verification
+    blocked_login = c.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "Password@123"},
+    )
+    assert blocked_login.status_code == 403
+
+    # Cooldown enforced on immediate resend
+    cd = c.post("/api/auth/resend-otp", json={"email": "ananya.verma@example.com", "purpose": "register"})
+    assert cd.status_code == 429
+
+    # Wrong OTP decrements remaining attempts
+    wrong = c.post(
+        "/api/auth/verify-otp",
+        json={"email": "ananya.verma@example.com", "otp": "000000", "purpose": "register"},
+    )
+    assert wrong.status_code == 400
+
+    # Correct OTP activates account & issues JWT + cookies
+    ok = c.post(
+        "/api/auth/verify-otp",
+        json={"email": "ananya.verma@example.com", "otp": otp_code, "purpose": "register"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["access_token"]
+    assert ok.json()["user"]["is_verified"] is True
+
+    # Now login works with email + password
+    logged = c.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "Password@123"},
+    )
+    assert logged.status_code == 200
+
+
+def test_otp_expiry_and_attempt_limits():
+    c = make_client()
+    reg = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "OTP Limit User",
+            "email": "otplimit@example.com",
+            "password": "Password@123",
+            "confirm_password": "Password@123",
+            "send_otp": True,
+        },
+    )
+    assert reg.status_code == 200
+    valid_otp = reg.json()["dev_otp"]
+
+    # Exceed attempt limit
+    wrong_guess = "999999" if valid_otp != "999999" else "888888"
+    for idx in range(4):
+        r = c.post("/api/auth/verify-otp", json={"email": "otplimit@example.com", "otp": wrong_guess, "purpose": "register"})
+        assert r.status_code == 400, f"Attempt {idx+1}: {r.text}"
+    locked = c.post("/api/auth/verify-otp", json={"email": "otplimit@example.com", "otp": wrong_guess, "purpose": "register"})
+    assert locked.status_code == 429
+
+    # Bypass cooldown directly in DB, force resend, then expire OTP and verify rejection
+    db = TestingSessionLocal()
+    try:
+        row = db.query(OtpVerification).filter(OtpVerification.email == "otplimit@example.com").order_by(OtpVerification.id.desc()).first()
+        row.resend_available_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)
+        db.commit()
+    finally:
+        db.close()
+
+    res = c.post("/api/auth/resend-otp", json={"email": "otplimit@example.com", "purpose": "register"})
+    assert res.status_code == 200
+    fresh_otp = res.json()["dev_otp"]
+
+    db = TestingSessionLocal()
+    try:
+        row = db.query(OtpVerification).filter(OtpVerification.email == "otplimit@example.com").order_by(OtpVerification.id.desc()).first()
+        row.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+
+    expired = c.post("/api/auth/verify-otp", json={"email": "otplimit@example.com", "otp": fresh_otp, "purpose": "register"})
+    assert expired.status_code == 400
+    assert "expired" in expired.json()["detail"].lower()
+
+
+def test_cookie_auth_csrf_protection_and_logout():
+    # Protected route rejects unauthenticated client
+    anon = make_client()
+    assert anon.get("/api/personal/profile").status_code == 401
+    assert anon.get("/api/auth/me").status_code == 401
+
+    c = make_client()
+    login = c.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "Password@123"},
+    )
+    assert login.status_code == 200
+    assert "eg_access_token" in c.cookies
+    csrf_tok = c.cookies.get("eg_csrf_token")
+    assert csrf_tok
+
+    # Cookie-based GET succeeds without Authorization header
+    me_res = c.get("/api/personal/profile")
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "ananya.verma@example.com"
+
+    # Cookie-based state mutation WITHOUT X-CSRF-Token must fail (403)
+    csrf_fail = c.put("/api/personal/profile", json={"bio": "Should be blocked"})
+    assert csrf_fail.status_code == 403
+
+    # Cookie-based state mutation WITH X-CSRF-Token succeeds
+    csrf_ok = c.put(
+        "/api/personal/profile",
+        headers={"X-CSRF-Token": csrf_tok},
+        json={"bio": "Distributed Systems & Poetry", "reading_goal_books": 24},
+    )
+    assert csrf_ok.status_code == 200
+    assert csrf_ok.json()["reading_goal_books"] == 24
+
+    # Logout clears cookies so subsequent protected calls return 401
+    out = c.post("/api/auth/logout", headers={"X-CSRF-Token": csrf_tok})
+    assert out.status_code == 200
+    assert c.get("/api/personal/profile").status_code == 401
+
+
+def test_forgot_and_reset_password_via_otp():
+    c = make_client()
+    fp = c.post("/api/auth/forgot-password", json={"email": "ananya.verma@example.com"})
+    assert fp.status_code == 200
+    otp = fp.json()["dev_otp"]
+
+    rp = c.post(
+        "/api/auth/reset-password",
+        json={
+            "email": "ananya.verma@example.com",
+            "otp": otp,
+            "new_password": "ResetPass@2026",
+            "confirm_password": "ResetPass@2026",
+        },
+    )
+    assert rp.status_code == 200
+
+    assert c.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "Password@123"},
+    ).status_code == 401
+    assert c.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "ResetPass@2026"},
+    ).status_code == 200
+
+
+def test_google_oauth_new_and_existing_user_linking(monkeypatch):
+    monkeypatch.setattr(auth_router.settings, "GOOGLE_CLIENT_ID", "test-google-client-id")
+    monkeypatch.setattr(auth_router.settings, "GOOGLE_CLIENT_SECRET", "test-google-secret")
+
+    async def fake_google_userinfo(code: str, redirect_uri: str) -> dict:
+        if code == "new-user-code":
+            return {
+                "id": "google-sub-9001",
+                "email": "google.reader@example.com",
+                "verified_email": True,
+                "name": "Google Reader",
+                "picture": "https://example.com/avatar.png",
+            }
+        return {
+            "id": "google-sub-9002",
+            "email": "ananya.verma@example.com",
+            "verified_email": True,
+            "name": "Ananya Verma",
+        }
+
+    monkeypatch.setattr(auth_router, "_fetch_google_userinfo", fake_google_userinfo)
+
+    c = make_client()
+    cfg = c.get("/api/auth/google/config")
+    assert cfg.status_code == 200 and cfg.json()["enabled"] is True
+
+    # Start OAuth login (captures CSRF state cookie + redirect)
+    start = c.get("/api/auth/google/login", follow_redirects=False)
+    assert start.status_code == 302
+    assert "accounts.google.com" in start.headers["location"]
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+
+    # Tampered state rejected
+    bad_cb = c.get(f"/api/auth/google/callback?code=new-user-code&state=tampered", follow_redirects=False)
+    assert bad_cb.status_code == 403
+
+    # Valid new-user callback auto-creates active verified user & redirects with one-time oauth_code
+    cb = c.get(f"/api/auth/google/callback?code=new-user-code&state={state}", follow_redirects=False)
+    assert cb.status_code == 302
+    oauth_code = parse_qs(urlparse(cb.headers["location"]).query)["oauth_code"][0]
+
+    ex = c.post("/api/auth/google/exchange", json={"code": oauth_code})
+    assert ex.status_code == 200
+    assert ex.json()["user"]["email"] == "google.reader@example.com"
+    assert ex.json()["user"]["auth_provider"] == "google"
+
+    # Existing verified email account linking
+    c2 = make_client()
+    s2 = c2.get("/api/auth/google/login", follow_redirects=False)
+    st2 = parse_qs(urlparse(s2.headers["location"]).query)["state"][0]
+    cb2 = c2.get(f"/api/auth/google/callback?code=link-existing&state={st2}", follow_redirects=False)
+    assert cb2.status_code == 302
+    code2 = parse_qs(urlparse(cb2.headers["location"]).query)["oauth_code"][0]
+    ex2 = c2.post("/api/auth/google/exchange", json={"code": code2})
+    assert ex2.status_code == 200
+    assert ex2.json()["user"]["email"] == "ananya.verma@example.com"
+    assert ex2.json()["user"]["auth_provider"] == "hybrid"
+
+
+def test_personal_library_user_data_isolation():
+    c_a = make_client()
+    tok_a = c_a.post(
+        "/api/auth/login",
+        json={"username_or_email": "ananya.verma@example.com", "password": "ResetPass@2026"},
+    ).json()["access_token"]
+    h_a = {"Authorization": f"Bearer {tok_a}"}
+
+    # Find a real seeded book from public OPAC
+    opac = c_a.get("/api/opac/search").json()
+    assert opac["count"] >= 1
+    book_id = opac["items"][0]["id"]
+
+    saved = c_a.post("/api/personal/saved-books", headers=h_a, json={"book_id": book_id, "notes": "Must read"})
+    assert saved.status_code == 201
+    saved_id = saved.json()["id"]
+
+    rh = c_a.post(
+        "/api/personal/reading-history",
+        headers=h_a,
+        json={"book_id": book_id, "progress_percent": 60, "status": "reading", "notes": "Chapter 4"},
+    )
+    assert rh.status_code == 201
+    rh_id = rh.json()["id"]
+
+    # Login as different student user ("student1")
+    c_b = make_client()
+    tok_b = c_b.post(
+        "/api/auth/login",
+        json={"username_or_email": "student1", "password": "Student@123"},
+    ).json()["access_token"]
+    h_b = {"Authorization": f"Bearer {tok_b}"}
+
+    # User B must NOT see User A's saved books or reading history
+    assert all(x["id"] != saved_id for x in c_b.get("/api/personal/saved-books", headers=h_b).json())
+    assert all(x["id"] != rh_id for x in c_b.get("/api/personal/reading-history", headers=h_b).json())
+
+    # User B must be blocked (403) from deleting User A's private records
+    assert c_b.delete(f"/api/personal/saved-books/{saved_id}", headers=h_b).status_code == 403
+    assert c_b.delete(f"/api/personal/reading-history/{rh_id}", headers=h_b).status_code == 403

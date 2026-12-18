@@ -1,23 +1,42 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 
 class LoginRequest(BaseModel):
     username_or_email: str = Field(..., min_length=2, max_length=150)
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class RegisterRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
+    username: Optional[str] = Field(None, min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
     email: EmailStr
     password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: Optional[str] = Field(None, min_length=6, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=150)
     phone: Optional[str] = Field(None, max_length=30)
     role_code: str = Field(default="student", pattern=r"^(student|faculty|guest)$")
     department_id: Optional[int] = None
-    enrollment_number: Optional[str] = Field(None, max_length=80)
+    enrollment_number: Optional[str] = Field(None, max_length=60)
     course: Optional[str] = Field(None, max_length=120)
+    send_otp: bool = False
+
+    @model_validator(mode="after")
+    def check_passwords_match(self):
+        if self.confirm_password is not None and self.password != self.confirm_password:
+            raise ValueError("Password and confirm password do not match")
+        return self
+
+
+class OtpVerifyRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    purpose: str = Field(default="register", pattern=r"^(register|reset_password|login)$")
+
+
+class OtpResendRequest(BaseModel):
+    email: EmailStr
+    purpose: str = Field(default="register", pattern=r"^(register|reset_password|login)$")
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -25,26 +44,39 @@ class ForgotPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str = Field(..., min_length=10)
+    token: Optional[str] = Field(None, min_length=10, max_length=255)
+    email: Optional[EmailStr] = None
+    otp: Optional[str] = Field(None, min_length=6, max_length=6, pattern=r"^\d{6}$")
     new_password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: Optional[str] = Field(None, min_length=6, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_reset_payload(self):
+        if not self.token and not (self.email and self.otp):
+            raise ValueError("Provide either a reset token or email + 6-digit OTP")
+        if self.confirm_password is not None and self.new_password != self.confirm_password:
+            raise ValueError("New password and confirm password do not match")
+        return self
+
+
+class GoogleExchangeRequest(BaseModel):
+    code: str = Field(..., min_length=10, max_length=1000)
 
 
 class ProfileUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=150)
     phone: Optional[str] = Field(None, max_length=30)
-    department_id: Optional[int] = None
-    current_password: Optional[str] = None
+    current_password: Optional[str] = Field(None, max_length=128)
     new_password: Optional[str] = Field(None, min_length=6, max_length=128)
 
 
 class AdminCreateUserRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=80)
+    username: str = Field(..., min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
     email: EmailStr
     password: str = Field(..., min_length=6, max_length=128)
     full_name: str = Field(..., min_length=2, max_length=150)
     phone: Optional[str] = None
-    role_code: str
-    library_id: Optional[int] = 1
+    role_code: str = Field(..., min_length=2, max_length=50)
     branch_id: Optional[int] = None
     department_id: Optional[int] = None
     is_approved: bool = True
@@ -57,16 +89,16 @@ class UserSummary(BaseModel):
     email: str
     full_name: str
     phone: Optional[str] = None
+    avatar_url: Optional[str] = None
     role_code: str
     role_name: str
-    library_id: Optional[int] = None
-    branch_id: Optional[int] = None
-    department_id: Optional[int] = None
     is_active: bool
     is_approved: bool
-    permissions: List[str] = []
+    is_verified: bool = True
+    auth_provider: str = "local"
     member_id: Optional[int] = None
     member_code: Optional[str] = None
+    permissions: List[str] = []
     last_login_at: Optional[datetime] = None
 
 
@@ -74,4 +106,5 @@ class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    csrf_token: Optional[str] = None
     user: UserSummary

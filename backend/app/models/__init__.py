@@ -44,6 +44,12 @@ from app.models.operations import (
     PurchaseRequest,
     Supplier,
 )
+from app.models.personal import (
+    OtpVerification,
+    ReadingHistory,
+    SavedBook,
+    UserProfile,
+)
 
 __all__ = [
     "Base",
@@ -85,4 +91,8 @@ __all__ = [
     "BookDonation",
     "InventoryVerification",
     "InventoryVerificationItem",
+    "UserProfile",
+    "OtpVerification",
+    "ReadingHistory",
+    "SavedBook",
 ]

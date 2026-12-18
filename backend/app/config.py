@@ -53,6 +53,21 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "library@institution.edu"
     SMTP_FROM_NAME: str = "GRANTHIKA Library System"
 
+    # Email OTP Settings (free SMTP + hashed storage)
+    OTP_EXPIRE_MINUTES: int = 5
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_REQUIRE_ON_SELF_REGISTER: bool = False
+
+    # Google OAuth 2.0 (free Google Cloud Console OAuth credentials)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = ""
+
+    # Cookie & Session Security
+    COOKIE_SECURE: bool = False
+    COOKIE_SAMESITE: str = "lax"
+
     @property
     def sqlalchemy_database_url(self) -> str:
         if self.DATABASE_URL:

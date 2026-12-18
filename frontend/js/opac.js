@@ -125,6 +125,7 @@ function renderBookCards(items) {
         </span>
         <div style="display:flex;gap:6px;">
           <button class="btn btn-sm btn-outline" onclick="openBookDetailModal(${b.id})">Details</button>
+          <button class="btn btn-sm btn-outline" onclick="saveBookFromOpac(${b.id})" title="Save to My Library"><i class="fa-regular fa-bookmark"></i></button>
           <button class="btn btn-sm btn-primary" onclick="reserveBookFromOpac(${b.id})">Reserve</button>
         </div>
       </div>
@@ -171,14 +172,32 @@ async function openBookDetailModal(bookId) {
           <summary style="cursor:pointer;font-weight:700;">MARC21 &amp; Dublin Core Metadata</summary>
           <pre style="margin-top:8px;overflow:auto;">${UI.escape(JSON.stringify({ MARC21: b.marc21_json, DublinCore: b.dublin_core_json }, null, 2))}</pre>
         </details>
-        <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
           <button class="btn btn-outline" onclick="UI.closeModal()">Close</button>
+          <button class="btn btn-outline" onclick="saveBookFromOpac(${b.id})"><i class="fa-regular fa-bookmark"></i> Save Book</button>
           <button class="btn btn-primary" onclick="reserveBookFromOpac(${b.id})"><i class="fa-solid fa-bookmark"></i> Reserve This Title</button>
         </div>
       </div>
     `);
   } catch (err) {
     UI.openModal("Error", UI.emptyHtml(err.message, "fa-triangle-exclamation"));
+  }
+}
+
+async function saveBookFromOpac(bookId) {
+  if (!AuthStore.getAccessToken()) {
+    UI.toast("Please sign in to save books to your personal library.", "info");
+    setTimeout(() => { window.location.href = appUrl("login.html"); }, 900);
+    return;
+  }
+  try {
+    await apiFetch("/api/personal/saved-books", {
+      method: "POST",
+      body: JSON.stringify({ book_id: bookId }),
+    });
+    UI.toast("Saved to your personal library!", "success");
+  } catch (err) {
+    UI.toast(err.message, "error");
   }
 }
 

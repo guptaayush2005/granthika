@@ -48,11 +48,23 @@ const AuthStore = {
   }
 };
 
+function getCookie(name) {
+  const match = document.cookie.match(new RegExp("(?:^|; )" + name.replace(/[.$?*|{}()[\]\\/+^]/g, "\\$&") + "=([^;]*)"));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
 async function apiFetch(path, options = {}) {
   const headers = new Headers(options.headers || {});
   const token = AuthStore.getAccessToken();
   if (token && !options.skipAuth) {
     headers.set("Authorization", `Bearer ${token}`);
+  }
+  const method = (options.method || "GET").toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    const csrf = getCookie("eg_csrf_token");
+    if (csrf && !headers.has("X-CSRF-Token")) {
+      headers.set("X-CSRF-Token", csrf);
+    }
   }
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -60,18 +72,21 @@ async function apiFetch(path, options = {}) {
 
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
   } catch (networkErr) {
     throw new Error("Backend server (http://127.0.0.1:8000) is not running. Start it with start_app.ps1 or uvicorn.");
   }
 
   if (res.status === 401 && !options._retried && AuthStore.getRefreshToken() && !options.skipAuth) {
-    const refRes = await fetch(`${API_BASE}/api/auth/refresh?refresh_token=${encodeURIComponent(AuthStore.getRefreshToken())}`, { method: "POST" });
+    const refRes = await fetch(`${API_BASE}/api/auth/refresh?refresh_token=${encodeURIComponent(AuthStore.getRefreshToken())}`, {
+      method: "POST",
+      credentials: "include",
+    });
     if (refRes.ok) {
       const refData = await refRes.json();
       localStorage.setItem("eg_access_token", refData.access_token);
       headers.set("Authorization", `Bearer ${refData.access_token}`);
-      res = await fetch(`${API_BASE}${path}`, { ...options, headers, _retried: true });
+      res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include", _retried: true });
     } else {
       AuthStore.clear();
     }

@@ -21,6 +21,7 @@ from app.routers import (
     inventory,
     members,
     notifications,
+    personal_library,
     reports,
     serials,
     auth,
@@ -31,22 +32,33 @@ settings = get_settings()
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 
-def _sync_mysql_book_donations_table() -> None:
-    """Ensure book_donations FK signedness matches existing users.id on both MySQL & TiDB Cloud."""
+def _sync_mysql_auth_and_personal_tables() -> None:
+    """Ensure newly added tables & columns match existing users.id signedness on MySQL & TiDB Cloud."""
     if engine.dialect.name != "mysql":
         return
     with engine.begin() as conn:
-        exists = conn.execute(
-            text("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'book_donations'")
-        ).scalar()
-        if exists:
-            return
         users_col = conn.execute(
             text("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'id'")
         ).scalar()
         if not users_col:
             return
         fk_type = "BIGINT UNSIGNED" if "unsigned" in str(users_col).lower() else "BIGINT"
+
+        # Add new OAuth metadata columns on existing users table non-destructively
+        for col_name, alter_sql in [
+            ("google_sub", "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255) NULL UNIQUE"),
+            ("auth_provider", "ALTER TABLE users ADD COLUMN auth_provider VARCHAR(30) NOT NULL DEFAULT 'local'"),
+        ]:
+            has_col = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = :c"
+                ),
+                {"c": col_name},
+            ).scalar()
+            if not has_col:
+                conn.execute(text(alter_sql))
+
         conn.execute(text(f"""
             CREATE TABLE IF NOT EXISTS book_donations (
                 id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -75,12 +87,85 @@ def _sync_mysql_book_donations_table() -> None:
             ) ENGINE=InnoDB
         """))
 
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id {fk_type} NOT NULL UNIQUE,
+                bio TEXT,
+                preferred_language VARCHAR(40) NOT NULL DEFAULT 'English',
+                interests VARCHAR(255),
+                reading_goal_books INT NOT NULL DEFAULT 12,
+                email_notifications BOOLEAN NOT NULL DEFAULT TRUE,
+                show_reading_activity BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT fk_up_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB
+        """))
+
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS otp_verifications (
+                id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id {fk_type} NULL,
+                email VARCHAR(150) NOT NULL,
+                purpose ENUM('register','reset_password','login') NOT NULL DEFAULT 'register',
+                otp_hash VARCHAR(255) NOT NULL,
+                attempts INT NOT NULL DEFAULT 0,
+                max_attempts INT NOT NULL DEFAULT 5,
+                expires_at DATETIME NOT NULL,
+                resend_available_at DATETIME NOT NULL,
+                consumed_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_otp_email_purpose (email, purpose),
+                CONSTRAINT fk_otp_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB
+        """))
+
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS reading_history (
+                id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id {fk_type} NOT NULL,
+                book_id {fk_type} NULL,
+                digital_resource_id {fk_type} NULL,
+                title VARCHAR(300) NOT NULL,
+                author_names VARCHAR(255),
+                progress_percent INT NOT NULL DEFAULT 0,
+                status ENUM('reading','completed','borrowed') NOT NULL DEFAULT 'reading',
+                notes TEXT,
+                last_read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_rh_user_last_read (user_id, last_read_at),
+                CONSTRAINT fk_rh_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                CONSTRAINT fk_rh_book FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE SET NULL,
+                CONSTRAINT fk_rh_digital FOREIGN KEY (digital_resource_id) REFERENCES digital_resources(id) ON DELETE SET NULL
+            ) ENGINE=InnoDB
+        """))
+
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS saved_books (
+                id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id {fk_type} NOT NULL,
+                book_id {fk_type} NULL,
+                digital_resource_id {fk_type} NULL,
+                title VARCHAR(300) NOT NULL,
+                author_names VARCHAR(255),
+                notes TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_saved_user_book (user_id, book_id),
+                UNIQUE KEY uq_saved_user_digital (user_id, digital_resource_id),
+                INDEX idx_sb_user (user_id),
+                CONSTRAINT fk_sb_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                CONSTRAINT fk_sb_book FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
+                CONSTRAINT fk_sb_digital FOREIGN KEY (digital_resource_id) REFERENCES digital_resources(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB
+        """))
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db_info = check_db_connection()
     if db_info.get("connected"):
-        _sync_mysql_book_donations_table()
+        _sync_mysql_auth_and_personal_tables()
         Base.metadata.create_all(bind=engine)
         db = SessionLocal()
         try:
@@ -124,6 +209,7 @@ for r in (
     digital.router,
     inventory.router,
     notifications.router,
+    personal_library.router,
     reports.router,
 ):
     app.include_router(r)

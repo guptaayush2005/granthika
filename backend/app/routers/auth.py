@@ -1,15 +1,35 @@
+import html
+import re
+import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from typing import Optional
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
-from app.models.core import LibrarySetting, Role, RolePermission, User
-from app.models.membership import Member, MembershipCategory
+from app.models import (
+    Branch,
+    Library,
+    LibrarySetting,
+    Member,
+    MembershipCategory,
+    OtpVerification,
+    Role,
+    User,
+    UserProfile,
+)
 from app.schemas.auth import (
     ForgotPasswordRequest,
+    GoogleExchangeRequest,
     LoginRequest,
+    OtpResendRequest,
+    OtpVerifyRequest,
     ProfileUpdateRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -17,23 +37,43 @@ from app.schemas.auth import (
     UserSummary,
 )
 from app.services.audit_service import log_audit
-from app.services.notification_service import send_smtp_email
+from app.services.notification_service import create_notification, send_smtp_email
 from app.utils.deps import get_current_user, get_user_permissions
 from app.utils.security import (
     create_access_token,
     create_refresh_token,
+    create_signed_ephemeral_token,
     decode_token,
     generate_code,
+    generate_numeric_otp,
     generate_reset_token,
+    hash_otp,
     hash_password,
+    verify_otp_hash,
     verify_password,
 )
 
-router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+router = APIRouter(prefix="/api/auth", tags=["Authentication & Account"])
 settings = get_settings()
 
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
-def _serialize_user(user: User, db: Session) -> UserSummary:
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _as_naive_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _build_user_summary(user: User, db: Session) -> UserSummary:
+    role = db.get(Role, user.role_id)
+    perms = sorted(get_user_permissions(user))
     member = db.query(Member).filter(Member.user_id == user.id).first()
     return UserSummary(
         id=user.id,
@@ -41,211 +81,793 @@ def _serialize_user(user: User, db: Session) -> UserSummary:
         email=user.email,
         full_name=user.full_name,
         phone=user.phone,
-        role_code=user.role.code if user.role else "guest",
-        role_name=user.role.name if user.role else "Guest User",
-        library_id=user.library_id,
-        branch_id=user.branch_id,
-        department_id=user.department_id,
+        avatar_url=user.avatar_url,
+        role_code=role.code if role else "guest",
+        role_name=role.name if role else "Guest",
         is_active=user.is_active,
         is_approved=user.is_approved,
-        permissions=sorted(get_user_permissions(user)),
+        is_verified=user.is_verified,
+        auth_provider=getattr(user, "auth_provider", "local") or "local",
         member_id=member.id if member else None,
         member_code=member.member_code if member else None,
+        permissions=perms,
         last_login_at=user.last_login_at,
     )
 
 
+def _set_auth_cookies(
+    response: Response,
+    access_token: str,
+    refresh_token: Optional[str] = None,
+    csrf_token: Optional[str] = None,
+) -> str:
+    csrf = csrf_token or secrets.token_urlsafe(24)
+    response.set_cookie(
+        key="eg_access_token",
+        value=access_token,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+    if refresh_token:
+        response.set_cookie(
+            key="eg_refresh_token",
+            value=refresh_token,
+            httponly=True,
+            secure=settings.COOKIE_SECURE,
+            samesite=settings.COOKIE_SAMESITE,
+            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+            path="/",
+        )
+    response.set_cookie(
+        key="eg_csrf_token",
+        value=csrf,
+        httponly=False,
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path="/",
+    )
+    return csrf
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    for cookie_name in ("eg_access_token", "eg_refresh_token", "eg_csrf_token", "eg_oauth_state"):
+        response.delete_cookie(key=cookie_name, path="/")
+
+
+def _issue_session_response(user: User, db: Session, response: Response) -> TokenResponse:
+    summary = _build_user_summary(user, db)
+    token_payload = {"sub": str(user.id), "username": user.username, "role": summary.role_code}
+    access_token = create_access_token(token_payload)
+    refresh_token = create_refresh_token(token_payload)
+    csrf_token = _set_auth_cookies(response, access_token, refresh_token)
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        csrf_token=csrf_token,
+        user=summary,
+    )
+
+
+def _derive_unique_username(db: Session, email: str, preferred_username: Optional[str] = None) -> str:
+    if preferred_username:
+        candidate = preferred_username.strip()
+        if not db.query(User).filter(User.username == candidate).first():
+            return candidate
+    base = re.sub(r"[^a-zA-Z0-9._-]", "", email.split("@")[0])[:40] or "reader"
+    candidate = base
+    idx = 1
+    while db.query(User).filter(User.username == candidate).first():
+        idx += 1
+        candidate = f"{base}{idx}"
+    return candidate
+
+
+def _ensure_user_profile_and_member(
+    db: Session,
+    user: User,
+    role_code: str,
+    enrollment_number: Optional[str] = None,
+    course: Optional[str] = None,
+    department_id: Optional[int] = None,
+) -> None:
+    if not db.query(UserProfile).filter(UserProfile.user_id == user.id).first():
+        db.add(UserProfile(user_id=user.id, preferred_language="English", reading_goal_books=12))
+
+    if not db.query(Member).filter(Member.user_id == user.id).first():
+        cat_code = "FACULTY" if role_code == "faculty" else ("GUEST" if role_code == "guest" else "UG_STUDENT")
+        mcat = db.query(MembershipCategory).filter(MembershipCategory.code == cat_code).first()
+        if not mcat:
+            mcat = db.query(MembershipCategory).first()
+        lib = db.query(Library).first()
+        branch = db.query(Branch).first()
+        if mcat and lib:
+            now = _utc_now_naive()
+            member = Member(
+                member_code=generate_code("MEM"),
+                user_id=user.id,
+                library_id=lib.id,
+                branch_id=branch.id if branch else None,
+                department_id=department_id,
+                category_id=mcat.id,
+                full_name=user.full_name,
+                enrollment_number=enrollment_number,
+                course=course,
+                email=user.email,
+                phone=user.phone,
+                barcode=generate_code("MBR"),
+                issue_date=now.date(),
+                expiry_date=(now + timedelta(days=365)).date(),
+                status="active" if user.is_approved else "pending",
+            )
+            db.add(member)
+
+
+def _create_and_send_otp(
+    db: Session,
+    email: str,
+    purpose: str,
+    user_id: Optional[int] = None,
+    full_name: str = "Reader",
+) -> tuple[OtpVerification, str, bool]:
+    now = _utc_now_naive()
+    active = (
+        db.query(OtpVerification)
+        .filter(
+            OtpVerification.email == email,
+            OtpVerification.purpose == purpose,
+            OtpVerification.consumed_at.is_(None),
+            OtpVerification.expires_at > now,
+        )
+        .order_by(OtpVerification.id.desc())
+        .first()
+    )
+    if active and _as_naive_utc(active.resend_available_at) > now:
+        wait_sec = max(1, int((_as_naive_utc(active.resend_available_at) - now).total_seconds()))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Please wait {wait_sec}s before requesting another verification code.",
+        )
+
+    # Mark previous unconsumed OTPs for this email & purpose as consumed so only latest works
+    db.query(OtpVerification).filter(
+        OtpVerification.email == email,
+        OtpVerification.purpose == purpose,
+        OtpVerification.consumed_at.is_(None),
+    ).update({"consumed_at": now})
+
+    otp_code = generate_numeric_otp(6)
+    otp_record = OtpVerification(
+        user_id=user_id,
+        email=email,
+        purpose=purpose,
+        otp_hash=hash_otp(email, purpose, otp_code),
+        attempts=0,
+        max_attempts=settings.OTP_MAX_ATTEMPTS,
+        expires_at=now + timedelta(minutes=settings.OTP_EXPIRE_MINUTES),
+        resend_available_at=now + timedelta(seconds=settings.OTP_RESEND_COOLDOWN_SECONDS),
+    )
+    db.add(otp_record)
+    db.flush()
+
+    subject_label = "Verify Your GRANTHIKA Email" if purpose == "register" else "GRANTHIKA Password Reset OTP"
+    safe_name = html.escape(full_name or "Reader")
+    body_text = (
+        f"Hello {full_name or 'Reader'},\n\n"
+        f"Your 6-digit GRANTHIKA verification code is: {otp_code}\n"
+        f"This code expires in {settings.OTP_EXPIRE_MINUTES} minutes.\n"
+        f"If you did not request this, please ignore this email.\n"
+    )
+    body_html = (
+        f"<div style='font-family:Arial,sans-serif;max-width:520px;padding:20px;border:1px solid #e2e8f0;border-radius:12px;'>"
+        f"<h2 style='color:#0a1931;margin:0 0 8px;'>GRANTHIKA Library Security</h2>"
+        f"<p>Hello <strong>{safe_name}</strong>,</p>"
+        f"<p>Use the 6-digit verification code below (valid for {settings.OTP_EXPIRE_MINUTES} minutes):</p>"
+        f"<div style='font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 20px;background:#f8fafc;"
+        f"border:1px dashed #c9a227;border-radius:8px;text-align:center;color:#0a1931;'>{otp_code}</div>"
+        f"<p style='color:#64748b;font-size:12px;margin-top:16px;'>Never share this code with anyone.</p></div>"
+    )
+    email_sent = send_smtp_email(email, subject_label, body_text, body_html)
+    return otp_record, otp_code, email_sent
+
+
+def _verify_otp_code(db: Session, email: str, purpose: str, otp: str) -> OtpVerification:
+    now = _utc_now_naive()
+    record = (
+        db.query(OtpVerification)
+        .filter(
+            OtpVerification.email == email.strip().lower(),
+            OtpVerification.purpose == purpose,
+            OtpVerification.consumed_at.is_(None),
+        )
+        .order_by(OtpVerification.id.desc())
+        .first()
+    )
+    if not record:
+        raise HTTPException(status_code=400, detail="No active OTP verification request found. Please request a new OTP.")
+    if _as_naive_utc(record.expires_at) < now:
+        record.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="OTP has expired. Please request a new 6-digit code.")
+    if record.attempts >= record.max_attempts:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum OTP attempts exceeded. Please request a new verification code.",
+        )
+
+    if not verify_otp_hash(email, purpose, otp, record.otp_hash):
+        record.attempts += 1
+        remaining = max(0, record.max_attempts - record.attempts)
+        db.commit()
+        if remaining == 0:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Maximum OTP attempts exceeded. Please request a new verification code.",
+            )
+        raise HTTPException(status_code=400, detail=f"Invalid OTP code. {remaining} attempt(s) remaining.")
+
+    record.consumed_at = now
+    db.flush()
+    return record
+
+
+def _resolve_google_redirect_uri(request: Request) -> str:
+    if settings.GOOGLE_REDIRECT_URI:
+        return settings.GOOGLE_REDIRECT_URI
+    return str(request.url_for("google_oauth_callback"))
+
+
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    ident = payload.username_or_email.strip()
     user = (
         db.query(User)
-        .options(joinedload(User.role).joinedload(Role.permissions).joinedload(RolePermission.permission))
-        .filter(
-            or_(
-                User.username == payload.username_or_email.strip(),
-                User.email == payload.username_or_email.strip(),
-            )
-        )
+        .filter(or_(User.username == ident, User.email == ident.lower(), User.email == ident))
         .first()
     )
     if not user or not verify_password(payload.password, user.password_hash):
         log_audit(
             db,
-            action="LOGIN_FAILED",
-            module="auth",
-            username_override=payload.username_or_email,
+            user=user,
+            action="auth.login",
+            module="authentication",
             status="failure",
+            details={"username_or_email": ident},
             request=request,
         )
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username/email or password")
 
     if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is deactivated. Contact Library Admin.")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has been suspended or deactivated")
+
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification pending. Please enter your 6-digit OTP to activate your account.",
+        )
+
     if not user.is_approved:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is awaiting administrator approval.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is awaiting administrator approval",
+        )
 
-    user.last_login_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    log_audit(db, action="LOGIN_SUCCESS", module="auth", user=user, entity_type="user", entity_id=user.id, request=request)
+    user.last_login_at = _utc_now_naive()
+    _ensure_user_profile_and_member(db, user, db.get(Role, user.role_id).code if user.role_id else "student")
+    log_audit(db, user=user, action="auth.login", module="authentication", status="success", request=request)
     db.commit()
-
-    token_data = {"sub": str(user.id), "username": user.username, "role": user.role.code}
-    return TokenResponse(
-        access_token=create_access_token(token_data),
-        refresh_token=create_refresh_token(token_data),
-        user=_serialize_user(user, db),
-    )
+    db.refresh(user)
+    return _issue_session_response(user, db, response)
 
 
 @router.post("/register")
 def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
-    if db.query(User).filter(or_(User.username == payload.username, User.email == payload.email)).first():
-        raise HTTPException(status_code=400, detail="Username or email already exists")
+    normalized_email = payload.email.strip().lower()
+    if db.query(User).filter(User.email == normalized_email).first():
+        raise HTTPException(status_code=400, detail="An account with this email address already exists")
+
+    if payload.username and db.query(User).filter(User.username == payload.username.strip()).first():
+        raise HTTPException(status_code=400, detail="Username is already taken")
 
     role = db.query(Role).filter(Role.code == payload.role_code).first()
     if not role:
-        raise HTTPException(status_code=400, detail="Invalid role selected")
+        raise HTTPException(status_code=400, detail="Requested registration role is invalid")
 
     approval_setting = db.query(LibrarySetting).filter(LibrarySetting.setting_key == "require_user_approval").first()
-    require_approval = (approval_setting.setting_value.lower() == "true") if approval_setting else True
+    require_approval = (approval_setting.setting_value.lower() == "true") if approval_setting else False
+    use_otp_flow = bool(payload.send_otp or settings.OTP_REQUIRE_ON_SELF_REGISTER)
+
+    lib = db.query(Library).first()
+    branch = db.query(Branch).first()
+    username = _derive_unique_username(db, normalized_email, payload.username)
 
     user = User(
-        username=payload.username.strip(),
-        email=payload.email.strip().lower(),
+        username=username,
+        email=normalized_email,
         password_hash=hash_password(payload.password),
         full_name=payload.full_name.strip(),
-        phone=payload.phone,
+        phone=payload.phone.strip() if payload.phone else None,
         role_id=role.id,
-        library_id=1,
-        branch_id=1,
+        library_id=lib.id if lib else None,
+        branch_id=branch.id if branch else None,
         department_id=payload.department_id,
         is_active=True,
-        is_approved=not require_approval,
-        is_verified=True,
+        is_approved=(False if (require_approval and not use_otp_flow) else (False if use_otp_flow else True)),
+        is_verified=not use_otp_flow,
+        auth_provider="local",
     )
     db.add(user)
     db.flush()
 
-    # Auto-create pending or active membership profile for self-registered users
-    cat_code = {"faculty": "FACULTY", "guest": "GUEST"}.get(payload.role_code, "UG_STUDENT")
-    cat = db.query(MembershipCategory).filter(MembershipCategory.code == cat_code).first()
-    if cat:
-        from datetime import date
-        today = date.today()
-        member = Member(
+    _ensure_user_profile_and_member(
+        db,
+        user=user,
+        role_code=role.code,
+        enrollment_number=payload.enrollment_number,
+        course=payload.course,
+        department_id=payload.department_id,
+    )
+
+    if use_otp_flow:
+        _, otp_code, email_sent = _create_and_send_otp(
+            db,
+            email=normalized_email,
+            purpose="register",
             user_id=user.id,
-            member_code=generate_code("MEM"),
-            barcode=generate_code("MBR").replace("-", ""),
-            category_id=cat.id,
-            library_id=1,
-            branch_id=1,
-            department_id=payload.department_id,
             full_name=user.full_name,
-            enrollment_number=payload.enrollment_number,
-            course=payload.course,
-            email=user.email,
-            phone=user.phone,
-            issue_date=today,
-            expiry_date=today + timedelta(days=cat.validity_months * 30),
-            status="active" if user.is_approved else "pending",
         )
-        db.add(member)
+        log_audit(
+            db,
+            user=user,
+            action="auth.register_otp",
+            module="authentication",
+            entity_type="user",
+            entity_id=user.id,
+            details={"email_sent": email_sent},
+            request=request,
+        )
+        db.commit()
+        resp = {
+            "message": (
+                "Registration created! Enter the 6-digit OTP sent to your email within 5 minutes to activate your account."
+                if email_sent
+                else "Registration created! Configure SMTP for live emails, or use the development OTP code to verify."
+            ),
+            "user_id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "otp_required": True,
+            "is_approved": user.is_approved,
+            "expires_in_seconds": settings.OTP_EXPIRE_MINUTES * 60,
+            "cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
+            "email_sent": email_sent,
+        }
+        if settings.APP_DEBUG and not settings.SMTP_ENABLED:
+            resp["dev_otp"] = otp_code
+        return resp
 
-    log_audit(db, action="USER_REGISTERED", module="auth", user=user, entity_type="user", entity_id=user.id, request=request)
+    create_notification(
+        db,
+        user_id=user.id,
+        title="Welcome to GRANTHIKA",
+        message=(
+            "Your registration has been submitted for administrator approval."
+            if not user.is_approved
+            else "Your library portal account is active. You may now browse and reserve books."
+        ),
+        notification_type="general",
+    )
+    log_audit(
+        db,
+        user=user,
+        action="auth.register",
+        module="authentication",
+        entity_type="user",
+        entity_id=user.id,
+        request=request,
+    )
     db.commit()
-
     return {
-        "message": "Registration submitted. Awaiting administrator approval." if require_approval else "Registration successful. You may now log in.",
+        "message": (
+            "Registration submitted. Your account will be active once approved by the library administrator."
+            if not user.is_approved
+            else "Registration complete! You may sign in immediately."
+        ),
         "user_id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "otp_required": False,
         "is_approved": user.is_approved,
     }
 
 
+@router.post("/verify-otp")
+def verify_otp(payload: OtpVerifyRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    record = _verify_otp_code(db, email=email, purpose=payload.purpose, otp=payload.otp)
+
+    if payload.purpose == "register":
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            raise HTTPException(status_code=404, detail="User account not found")
+        user.is_verified = True
+        user.is_approved = True
+        user.is_active = True
+        user.last_login_at = _utc_now_naive()
+        member = db.query(Member).filter(Member.user_id == user.id).first()
+        if member and member.status == "pending":
+            member.status = "active"
+        _ensure_user_profile_and_member(db, user, db.get(Role, user.role_id).code if user.role_id else "student")
+        create_notification(
+            db,
+            user_id=user.id,
+            title="Email Verified & Account Activated",
+            message="Your email has been verified. Welcome to your personal GRANTHIKA digital library!",
+            notification_type="general",
+        )
+        log_audit(
+            db,
+            user=user,
+            action="auth.verify_otp",
+            module="authentication",
+            entity_type="otp",
+            entity_id=record.id,
+            request=request,
+        )
+        db.commit()
+        db.refresh(user)
+        session_data = _issue_session_response(user, db, response).model_dump()
+        session_data["message"] = "Email verified successfully! Your account is now active."
+        return session_data
+
+    db.commit()
+    return {"message": "OTP verified successfully", "verified": True}
+
+
+@router.post("/resend-otp")
+def resend_otp(payload: OtpResendRequest, request: Request, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="No account found with this email address")
+    if payload.purpose == "register" and user.is_verified:
+        raise HTTPException(status_code=400, detail="This account is already verified. Please sign in.")
+
+    _, otp_code, email_sent = _create_and_send_otp(
+        db,
+        email=email,
+        purpose=payload.purpose,
+        user_id=user.id,
+        full_name=user.full_name,
+    )
+    log_audit(db, user=user, action="auth.resend_otp", module="authentication", details={"purpose": payload.purpose}, request=request)
+    db.commit()
+    resp = {
+        "message": (
+            f"A fresh 6-digit OTP has been sent to {email}."
+            if email_sent
+            else "A fresh 6-digit OTP has been generated (SMTP disabled in local dev)."
+        ),
+        "expires_in_seconds": settings.OTP_EXPIRE_MINUTES * 60,
+        "cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
+        "email_sent": email_sent,
+    }
+    if settings.APP_DEBUG and not settings.SMTP_ENABLED:
+        resp["dev_otp"] = otp_code
+    return resp
+
+
 @router.post("/refresh")
-def refresh_token(refresh_token: str, db: Session = Depends(get_db)):
-    payload = decode_token(refresh_token)
+def refresh_token(request: Request, response: Response, refresh_token: Optional[str] = None, db: Session = Depends(get_db)):
+    tok = refresh_token or request.cookies.get("eg_refresh_token")
+    if not tok:
+        raise HTTPException(status_code=401, detail="Refresh token not provided")
+    payload = decode_token(tok)
     if payload.get("type") != "refresh":
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
-    user_id = payload.get("sub")
-    user = db.query(User).options(joinedload(User.role)).filter(User.id == int(user_id)).first()
-    if not user or not user.is_active or not user.is_approved:
-        raise HTTPException(status_code=401, detail="Account unavailable")
-    token_data = {"sub": str(user.id), "username": user.username, "role": user.role.code}
-    return {"access_token": create_access_token(token_data), "token_type": "bearer"}
+        raise HTTPException(status_code=401, detail="Invalid refresh token type")
+    user = db.get(User, int(payload["sub"]))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="Account no longer active")
+    role = db.get(Role, user.role_id)
+    new_access = create_access_token({"sub": str(user.id), "username": user.username, "role": role.code if role else "guest"})
+    csrf = _set_auth_cookies(response, new_access)
+    return {"access_token": new_access, "token_type": "bearer", "csrf_token": csrf}
 
 
 @router.post("/logout")
-def logout(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    log_audit(db, action="LOGOUT", module="auth", user=user, entity_type="user", entity_id=user.id, request=request)
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _clear_auth_cookies(response)
+    log_audit(db, action="auth.logout", module="authentication", status="success", request=request)
     db.commit()
-    return {"message": "Logged out successfully"}
+    return {"message": "Signed out cleanly"}
 
 
 @router.post("/forgot-password")
 def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
     if not user:
-        return {"message": "If that email exists in our records, password reset instructions have been issued."}
+        return {
+            "message": "If an account exists for that email address, reset instructions and a 6-digit OTP have been dispatched."
+        }
 
     token = generate_reset_token()
     user.password_reset_token = token
-    user.password_reset_expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-        minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES
-    )
-    log_audit(db, action="PASSWORD_RESET_REQUESTED", module="auth", user=user, request=request)
+    user.password_reset_expires_at = _utc_now_naive() + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES)
+
+    # Also generate a 6-digit hashed OTP for quick password reset
+    try:
+        _, otp_code, email_sent = _create_and_send_otp(
+            db,
+            email=email,
+            purpose="reset_password",
+            user_id=user.id,
+            full_name=user.full_name,
+        )
+    except HTTPException:
+        otp_code = None
+        email_sent = send_smtp_email(
+            user.email,
+            "GRANTHIKA Password Reset Request",
+            f"Hello {user.full_name},\n\nUse this reset token within {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes:\n{token}\n",
+        )
+
+    log_audit(db, user=user, action="auth.forgot_password", module="authentication", request=request)
     db.commit()
 
-    send_smtp_email(
-        to_email=user.email,
-        subject="[GRANTHIKA] Password Reset Token",
-        body_text=f"Hello {user.full_name},\n\nYour password reset token is:\n{token}\n\nThis token expires in {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes.",
-    )
-    resp = {"message": "If that email exists in our records, password reset instructions have been issued."}
+    resp = {
+        "message": (
+            "A 6-digit OTP and password reset instructions have been sent to your registered email."
+            if email_sent
+            else "Password reset OTP/token generated."
+        ),
+        "otp_sent": email_sent,
+    }
     if settings.APP_DEBUG:
         resp["dev_reset_token"] = token
+        if otp_code and not settings.SMTP_ENABLED:
+            resp["dev_otp"] = otp_code
     return resp
 
 
 @router.post("/reset-password")
 def reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    user = db.query(User).filter(User.password_reset_token == payload.token).first()
-    if not user or not user.password_reset_expires_at or user.password_reset_expires_at < now:
-        raise HTTPException(status_code=400, detail="Invalid or expired password reset token")
+    now = _utc_now_naive()
+    user: Optional[User] = None
+
+    if payload.email and payload.otp:
+        email = payload.email.strip().lower()
+        _verify_otp_code(db, email=email, purpose="reset_password", otp=payload.otp)
+        user = db.query(User).filter(User.email == email).first()
+        if not user:
+            raise HTTPException(status_code=404, detail="Account not found")
+    elif payload.token:
+        user = db.query(User).filter(User.password_reset_token == payload.token).first()
+        if not user or not user.password_reset_expires_at:
+            raise HTTPException(status_code=400, detail="Invalid or expired password reset token")
+        if _as_naive_utc(user.password_reset_expires_at) < now:
+            raise HTTPException(status_code=400, detail="Password reset token has expired")
+    else:
+        raise HTTPException(status_code=400, detail="Reset token or Email + OTP is required")
 
     user.password_hash = hash_password(payload.new_password)
     user.password_reset_token = None
     user.password_reset_expires_at = None
-    log_audit(db, action="PASSWORD_RESET_COMPLETED", module="auth", user=user, request=request)
+    if not user.is_verified:
+        user.is_verified = True
+        user.is_approved = True
+    log_audit(db, user=user, action="auth.reset_password", module="authentication", request=request)
     db.commit()
-    return {"message": "Password reset successfully. Please sign in with your new password."}
+    return {"message": "Password updated successfully. You may now sign in."}
+
+
+@router.get("/google/config")
+def google_oauth_config():
+    return {
+        "enabled": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+    }
+
+
+@router.get("/google/login")
+def google_oauth_login(request: Request):
+    if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured yet. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment variables.",
+        )
+    nonce = secrets.token_urlsafe(24)
+    state_token = create_signed_ephemeral_token({"nonce": nonce}, token_type="oauth_state", expires_minutes=10)
+    redirect_uri = _resolve_google_redirect_uri(request)
+    query = urlencode(
+        {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state_token,
+            "access_type": "online",
+            "prompt": "select_account",
+        }
+    )
+    resp = RedirectResponse(url=f"{GOOGLE_AUTH_URL}?{query}", status_code=302)
+    resp.set_cookie(
+        key="eg_oauth_state",
+        value=state_token,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        max_age=600,
+        path="/",
+    )
+    return resp
+
+
+async def _fetch_google_userinfo(code: str, redirect_uri: str) -> dict:
+    async with httpx.AsyncClient(timeout=15.0) as client_http:
+        tok_res = await client_http.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "code": code,
+                "client_id": settings.GOOGLE_CLIENT_ID,
+                "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                "redirect_uri": redirect_uri,
+                "grant_type": "authorization_code",
+            },
+        )
+        if tok_res.status_code != 200:
+            raise HTTPException(status_code=400, detail="Google token exchange failed")
+        tok_json = tok_res.json()
+        access_tok = tok_json.get("access_token")
+        if not access_tok:
+            raise HTTPException(status_code=400, detail="Missing access_token from Google OAuth")
+
+        ui_res = await client_http.get(
+            GOOGLE_USERINFO_URL,
+            headers={"Authorization": f"Bearer {access_tok}"},
+        )
+        if ui_res.status_code != 200:
+            raise HTTPException(status_code=400, detail="Failed to retrieve Google user profile")
+        return ui_res.json()
+
+
+@router.get("/google/callback", name="google_oauth_callback")
+async def google_oauth_callback(
+    request: Request,
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    if error:
+        return RedirectResponse(url=f"/login.html?{urlencode({'oauth_error': error})}", status_code=302)
+    if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+        return RedirectResponse(url="/login.html?oauth_error=google_not_configured", status_code=302)
+
+    cookie_state = request.cookies.get("eg_oauth_state") or ""
+    if not state or not cookie_state or not secrets.compare_digest(state, cookie_state):
+        raise HTTPException(status_code=403, detail="Invalid OAuth CSRF state parameter")
+    state_payload = decode_token(state)
+    if state_payload.get("type") != "oauth_state":
+        raise HTTPException(status_code=403, detail="Invalid OAuth state token")
+    if not code:
+        raise HTTPException(status_code=400, detail="Authorization code missing from Google callback")
+
+    redirect_uri = _resolve_google_redirect_uri(request)
+    profile = await _fetch_google_userinfo(code=code, redirect_uri=redirect_uri)
+
+    google_sub = str(profile.get("id") or profile.get("sub") or "")
+    email = str(profile.get("email") or "").strip().lower()
+    email_verified = bool(profile.get("verified_email", profile.get("email_verified", False)))
+    full_name = str(profile.get("name") or email.split("@")[0] or "Google User").strip()
+    avatar_url = profile.get("picture")
+
+    if not email or not email_verified:
+        raise HTTPException(status_code=403, detail="Google account must have a verified email address")
+
+    user = None
+    if google_sub:
+        user = db.query(User).filter(User.google_sub == google_sub).first()
+    if not user:
+        user = db.query(User).filter(User.email == email).first()
+
+    if user:
+        if not user.is_active:
+            raise HTTPException(status_code=403, detail="Your account has been suspended or deactivated")
+        if google_sub and not user.google_sub:
+            user.google_sub = google_sub
+        user.auth_provider = "hybrid" if user.auth_provider == "local" else "google"
+        user.is_verified = True
+        user.is_approved = True
+        if avatar_url and not user.avatar_url:
+            user.avatar_url = avatar_url
+        user.last_login_at = _utc_now_naive()
+    else:
+        role = db.query(Role).filter(Role.code == "student").first()
+        if not role:
+            raise HTTPException(status_code=500, detail="Student role not configured")
+        lib = db.query(Library).first()
+        branch = db.query(Branch).first()
+        user = User(
+            username=_derive_unique_username(db, email),
+            email=email,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+            full_name=full_name,
+            avatar_url=avatar_url,
+            google_sub=google_sub or None,
+            auth_provider="google",
+            role_id=role.id,
+            library_id=lib.id if lib else None,
+            branch_id=branch.id if branch else None,
+            is_active=True,
+            is_approved=True,
+            is_verified=True,
+            last_login_at=_utc_now_naive(),
+        )
+        db.add(user)
+        db.flush()
+
+    role_obj = db.get(Role, user.role_id)
+    _ensure_user_profile_and_member(db, user, role_obj.code if role_obj else "student")
+    log_audit(db, user=user, action="auth.google_oauth", module="authentication", status="success", request=request)
+    db.commit()
+    db.refresh(user)
+
+    exchange_code = create_signed_ephemeral_token({"sub": str(user.id)}, token_type="oauth_exchange", expires_minutes=2)
+    resp = RedirectResponse(url=f"/login.html?{urlencode({'oauth_code': exchange_code})}", status_code=302)
+    resp.delete_cookie("eg_oauth_state", path="/")
+    summary = _build_user_summary(user, db)
+    tok_payload = {"sub": str(user.id), "username": user.username, "role": summary.role_code}
+    _set_auth_cookies(resp, create_access_token(tok_payload), create_refresh_token(tok_payload))
+    return resp
+
+
+@router.post("/google/exchange", response_model=TokenResponse)
+def google_oauth_exchange(payload: GoogleExchangeRequest, response: Response, db: Session = Depends(get_db)):
+    data = decode_token(payload.code)
+    if data.get("type") != "oauth_exchange":
+        raise HTTPException(status_code=401, detail="Invalid OAuth exchange code")
+    user = db.get(User, int(data["sub"]))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User account unavailable")
+    return _issue_session_response(user, db, response)
 
 
 @router.get("/me", response_model=UserSummary)
-def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return _serialize_user(user, db)
+def get_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _build_user_summary(current_user, db)
 
 
 @router.put("/profile", response_model=UserSummary)
-def update_profile(payload: ProfileUpdateRequest, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def update_profile(
+    payload: ProfileUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     if payload.full_name:
-        user.full_name = payload.full_name.strip()
+        current_user.full_name = payload.full_name.strip()
+        member = db.query(Member).filter(Member.user_id == current_user.id).first()
+        if member:
+            member.full_name = current_user.full_name
     if payload.phone is not None:
-        user.phone = payload.phone
-    if payload.department_id is not None:
-        user.department_id = payload.department_id
+        current_user.phone = payload.phone.strip() or None
+        member = db.query(Member).filter(Member.user_id == current_user.id).first()
+        if member:
+            member.phone = current_user.phone
     if payload.new_password:
-        if not payload.current_password or not verify_password(payload.current_password, user.password_hash):
+        if not payload.current_password or not verify_password(payload.current_password, current_user.password_hash):
             raise HTTPException(status_code=400, detail="Current password is incorrect")
-        user.password_hash = hash_password(payload.new_password)
+        current_user.password_hash = hash_password(payload.new_password)
 
-    member = db.query(Member).filter(Member.user_id == user.id).first()
-    if member:
-        member.full_name = user.full_name
-        if payload.phone is not None:
-            member.phone = payload.phone
-
-    log_audit(db, action="PROFILE_UPDATED", module="auth", user=user, entity_type="user", entity_id=user.id, request=request)
+    log_audit(db, user=current_user, action="auth.profile_update", module="authentication", request=request)
     db.commit()
-    db.refresh(user)
-    return _serialize_user(user, db)
+    db.refresh(current_user)
+    return _build_user_summary(current_user, db)

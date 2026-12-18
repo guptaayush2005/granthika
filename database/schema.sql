@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS users (
     is_approved BOOLEAN NOT NULL DEFAULT FALSE,
     is_verified BOOLEAN NOT NULL DEFAULT FALSE,
     last_login_at TIMESTAMP NULL,
+    google_sub VARCHAR(255) NULL UNIQUE,
+    auth_provider VARCHAR(30) NOT NULL DEFAULT 'local',
     password_reset_token VARCHAR(255) NULL,
     password_reset_expires_at TIMESTAMP NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -774,6 +776,71 @@ CREATE TABLE IF NOT EXISTS book_donations (
     CONSTRAINT fk_don_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL,
     CONSTRAINT fk_don_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_don_book FOREIGN KEY (created_book_id) REFERENCES books(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    bio TEXT,
+    preferred_language VARCHAR(40) NOT NULL DEFAULT 'English',
+    interests VARCHAR(255),
+    reading_goal_books INT NOT NULL DEFAULT 12,
+    email_notifications BOOLEAN NOT NULL DEFAULT TRUE,
+    show_reading_activity BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_up_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS otp_verifications (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NULL,
+    email VARCHAR(150) NOT NULL,
+    purpose ENUM('register','reset_password','login') NOT NULL DEFAULT 'register',
+    otp_hash VARCHAR(255) NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 5,
+    expires_at TIMESTAMP NOT NULL,
+    resend_available_at TIMESTAMP NOT NULL,
+    consumed_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_otp_email_purpose (email, purpose),
+    CONSTRAINT fk_otp_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS reading_history (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    book_id BIGINT UNSIGNED NULL,
+    digital_resource_id BIGINT UNSIGNED NULL,
+    title VARCHAR(300) NOT NULL,
+    author_names VARCHAR(255),
+    progress_percent INT NOT NULL DEFAULT 0,
+    status ENUM('reading','completed','borrowed') NOT NULL DEFAULT 'reading',
+    notes TEXT,
+    last_read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_rh_user_last_read (user_id, last_read_at),
+    CONSTRAINT fk_rh_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rh_book FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE SET NULL,
+    CONSTRAINT fk_rh_digital FOREIGN KEY (digital_resource_id) REFERENCES digital_resources(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS saved_books (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    book_id BIGINT UNSIGNED NULL,
+    digital_resource_id BIGINT UNSIGNED NULL,
+    title VARCHAR(300) NOT NULL,
+    author_names VARCHAR(255),
+    notes TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_saved_user_book (user_id, book_id),
+    UNIQUE KEY uq_saved_user_digital (user_id, digital_resource_id),
+    INDEX idx_sb_user (user_id),
+    CONSTRAINT fk_sb_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sb_book FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sb_digital FOREIGN KEY (digital_resource_id) REFERENCES digital_resources(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 SET FOREIGN_KEY_CHECKS = 1;

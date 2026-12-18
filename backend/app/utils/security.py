@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -58,6 +60,28 @@ def decode_token(token: str) -> Dict[str, Any]:
 
 def generate_reset_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def generate_numeric_otp(length: int = 6) -> str:
+    upper = 10 ** length
+    return f"{secrets.randbelow(upper):0{length}d}"
+
+
+def hash_otp(email: str, purpose: str, otp: str) -> str:
+    msg = f"{email.strip().lower()}:{purpose}:{otp.strip()}".encode("utf-8")
+    return hmac.new(settings.JWT_SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_otp_hash(email: str, purpose: str, otp: str, expected_hash: str) -> bool:
+    candidate = hash_otp(email, purpose, otp)
+    return hmac.compare_digest(candidate, expected_hash or "")
+
+
+def create_signed_ephemeral_token(data: Dict[str, Any], token_type: str, expires_minutes: int = 5) -> str:
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + timedelta(minutes=expires_minutes)
+    to_encode.update({"exp": expire, "type": token_type})
+    return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
 def generate_code(prefix: str) -> str:

@@ -1,5 +1,6 @@
+import secrets
 from typing import Callable, Iterable, Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session, joinedload
 
@@ -10,16 +11,38 @@ from app.utils.security import decode_token
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _extract_auth_token_and_enforce_csrf(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials],
+) -> Optional[str]:
+    if credentials and credentials.credentials:
+        return credentials.credentials
+    cookie_token = request.cookies.get("eg_access_token")
+    if not cookie_token:
+        return None
+    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        csrf_cookie = request.cookies.get("eg_csrf_token") or ""
+        csrf_header = request.headers.get("X-CSRF-Token") or ""
+        if not csrf_cookie or not csrf_header or not secrets.compare_digest(csrf_cookie, csrf_header):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="CSRF validation failed for cookie-authenticated request",
+            )
+    return cookie_token
+
+
 def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    if not credentials or not credentials.credentials:
+    token = _extract_auth_token_and_enforce_csrf(request, credentials)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication credentials were not provided",
         )
-    payload = decode_token(credentials.credentials)
+    payload = decode_token(token)
     if payload.get("type") != "access":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token type")
 
@@ -37,19 +60,20 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated")
+    if not user.is_verified:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email verification pending")
     if not user.is_approved:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is pending admin approval")
     return user
 
 
 def get_optional_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
-    if not credentials or not credentials.credentials:
-        return None
     try:
-        return get_current_user(credentials, db)
+        return get_current_user(request, credentials, db)
     except HTTPException:
         return None
 

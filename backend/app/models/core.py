@@ -124,6 +124,8 @@ class User(Base):
     is_approved: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime)
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    auth_provider: Mapped[str] = mapped_column(String(30), default="local", nullable=False)
     password_reset_token: Mapped[str | None] = mapped_column(String(255))
     password_reset_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
@@ -131,6 +133,7 @@ class User(Base):
 
     role: Mapped["Role"] = relationship(back_populates="users")
     member_profile: Mapped["Member | None"] = relationship("Member", back_populates="user", uselist=False)
+    personal_profile: Mapped["UserProfile | None"] = relationship("UserProfile", back_populates="user", uselist=False)
 
 
 class AuditLog(Base):

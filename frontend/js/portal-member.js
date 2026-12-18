@@ -4,19 +4,21 @@ let memberState = { user: null, currentTab: "dashboard" };
 
 const MEMBER_NAV = [
   { id: "dashboard", label: "My Dashboard", icon: "fa-gauge-high" },
+  { id: "my_profile", label: "My Profile", icon: "fa-id-badge" },
+  { id: "issued", label: "My Books", icon: "fa-book-bookmark" },
+  { id: "saved_books", label: "Saved Books", icon: "fa-bookmark" },
+  { id: "reading_history", label: "Reading History", icon: "fa-book-open-reader" },
   { id: "fine_timeline", label: "Fine Timeline", icon: "fa-hourglass-half" },
   { id: "catalogue", label: "Search Catalogue", icon: "fa-magnifying-glass" },
-  { id: "issued", label: "My Issued Books", icon: "fa-book-bookmark" },
   { id: "reservations", label: "Reservations", icon: "fa-clock" },
   { id: "fines", label: "Fines & Payments", icon: "fa-indian-rupee-sign" },
   { id: "donate_book", label: "Donate a Book", icon: "fa-hand-holding-heart" },
   { id: "digital", label: "Digital Library", icon: "fa-tablet-screen-button" },
   { id: "card", label: "Membership Card", icon: "fa-id-card" },
+  { id: "settings", label: "Account Settings", icon: "fa-gear" },
 ];
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const token = AuthStore.getAccessToken();
-  if (!token) { window.location.href = appUrl("login.html"); return; }
   try {
     memberState.user = await apiFetch("/api/auth/me");
     AuthStore.updateUser(memberState.user);
@@ -37,11 +39,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   const navEl = document.getElementById("sidebarNav");
-  navEl.innerHTML = `<div class="nav-section-label">Member Services</div>` + navItems.map((n) => `
+  navEl.innerHTML = `<div class="nav-section-label">Personal Library &amp; Services</div>` + navItems.map((n) => `
     <button class="nav-item ${n.id === "dashboard" ? "active" : ""}" data-tab="${n.id}" onclick="switchMemberTab('${n.id}')">
       <i class="fa-solid ${n.icon}"></i><span>${n.label}</span>
     </button>
-  `).join("");
+  `).join("") + `
+    <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
+      <button class="nav-item" onclick="UI.logout()" style="color:#fca5a5;">
+        <i class="fa-solid fa-right-from-bracket"></i><span>Logout</span>
+      </button>
+    </div>
+  `;
 
   document.getElementById("globalSearchInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -61,6 +69,10 @@ function switchMemberTab(tabId, queryPreset = "") {
   document.getElementById("sidebar").classList.remove("open");
 
   if (tabId === "dashboard") renderMemberDashboard();
+  else if (tabId === "my_profile") renderMyProfileModule();
+  else if (tabId === "saved_books") renderSavedBooksModule();
+  else if (tabId === "reading_history") renderReadingHistoryModule();
+  else if (tabId === "settings") renderAccountSettingsModule();
   else if (tabId === "fine_timeline") renderMemberFineTimeline();
   else if (tabId === "catalogue") renderMemberCatalogue(queryPreset);
   else if (tabId === "issued") renderMemberIssued();
@@ -274,7 +286,11 @@ async function renderMemberCatalogue(preset = "") {
           </div>
           <div class="book-card-footer">
             <span class="badge ${b.available_copies > 0 ? "badge-success" : "badge-danger"}">${b.available_copies}/${b.total_copies} Avail</span>
-            ${b.is_reference_only ? '<span class="badge badge-neutral">Library Use Only</span>' : `<button class="btn btn-sm btn-primary" onclick="reserveTitle(${b.id})">Reserve</button>`}
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm btn-outline" onclick="saveBookToPersonal(${b.id})" title="Save to Saved Books"><i class="fa-regular fa-bookmark"></i></button>
+              <button class="btn btn-sm btn-outline" onclick="logReadingProgress(${b.id})" title="Log Reading"><i class="fa-solid fa-book-open-reader"></i></button>
+              ${b.is_reference_only ? '<span class="badge badge-neutral">Library Use Only</span>' : `<button class="btn btn-sm btn-primary" onclick="reserveTitle(${b.id})">Reserve</button>`}
+            </div>
           </div>
         </div>
       `).join("");
@@ -282,6 +298,259 @@ async function renderMemberCatalogue(preset = "") {
   };
   document.getElementById("memCatForm").onsubmit = (e) => { e.preventDefault(); run(); };
   run();
+}
+
+async function saveBookToPersonal(bookId, digitalResourceId = null) {
+  try {
+    await apiFetch("/api/personal/saved-books", {
+      method: "POST",
+      body: JSON.stringify({ book_id: bookId || null, digital_resource_id: digitalResourceId || null }),
+    });
+    UI.toast("Added to your Saved Books!", "success");
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function logReadingProgress(bookId, digitalResourceId = null) {
+  try {
+    await apiFetch("/api/personal/reading-history", {
+      method: "POST",
+      body: JSON.stringify({
+        book_id: bookId || null,
+        digital_resource_id: digitalResourceId || null,
+        progress_percent: 25,
+        status: "reading",
+      }),
+    });
+    UI.toast("Logged to your Reading History!", "success");
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderMyProfileModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading personal profile...");
+  try {
+    const p = await apiFetch("/api/personal/profile");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>My Profile</h1><p>Manage your personal library identity and reading preferences</p></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-user-check"></i> Account Details</span><span class="badge ${p.is_verified ? "badge-success" : "badge-warning"}">${p.is_verified ? "Verified" : "Unverified"}</span></div>
+          <form id="myProfileForm" style="display:grid;gap:10px;">
+            <div class="form-grid">
+              <div class="form-group"><label>Full Name</label><input id="mpFullName" class="form-control" value="${UI.escape(p.full_name)}" required></div>
+              <div class="form-group"><label>Email Address</label><input class="form-control" value="${UI.escape(p.email)}" disabled></div>
+              <div class="form-group"><label>Mobile Number</label><input id="mpPhone" class="form-control" value="${UI.escape(p.phone || "")}"></div>
+              <div class="form-group"><label>Preferred Language</label><input id="mpLang" class="form-control" value="${UI.escape(p.preferred_language || "English")}"></div>
+            </div>
+            <div class="form-group"><label>Reading Interests</label><input id="mpInterests" class="form-control" placeholder="e.g. Distributed Systems, Literature, History" value="${UI.escape(p.interests || "")}"></div>
+            <div class="form-group"><label>Bio</label><textarea id="mpBio" class="form-control" rows="3">${UI.escape(p.bio || "")}</textarea></div>
+            <button type="submit" class="btn btn-primary">Save My Profile</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-shield-halved"></i> Identity Summary</span></div>
+          <div style="display:grid;gap:10px;font-size:0.88rem;">
+            <div><strong>Username:</strong> ${UI.escape(p.username)}</div>
+            <div><strong>Member Code:</strong> ${UI.escape(p.member_code || "Pending")}</div>
+            <div><strong>Role:</strong> ${UI.escape(p.role_name)}</div>
+            <div><strong>Sign-In Provider:</strong> <span class="badge badge-info">${UI.escape(p.auth_provider)}</span></div>
+            <div><strong>Annual Reading Goal:</strong> ${p.reading_goal_books} books/year</div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById("myProfileForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const updated = await apiFetch("/api/personal/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            full_name: document.getElementById("mpFullName").value.trim(),
+            phone: document.getElementById("mpPhone").value.trim(),
+            preferred_language: document.getElementById("mpLang").value.trim(),
+            interests: document.getElementById("mpInterests").value.trim(),
+            bio: document.getElementById("mpBio").value.trim(),
+          }),
+        });
+        document.getElementById("topUserName").textContent = updated.full_name;
+        const cu = AuthStore.getUser() || {};
+        cu.full_name = updated.full_name;
+        cu.phone = updated.phone;
+        AuthStore.updateUser(cu);
+        UI.toast("Personal profile saved!", "success");
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renderSavedBooksModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading your Saved Books...");
+  try {
+    const items = await apiFetch("/api/personal/saved-books");
+    root.innerHTML = `
+      <div class="section-header">
+        <div><h1>Saved Books</h1><p>Private reading shelf visible only to your account</p></div>
+        <button class="btn btn-primary" onclick="switchMemberTab('catalogue')"><i class="fa-solid fa-plus"></i> Browse &amp; Save Books</button>
+      </div>
+      <div class="card">
+        ${items.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Title</th><th>Author(s)</th><th>Notes</th><th>Saved On</th><th>Action</th></tr></thead>
+            <tbody>${items.map((s) => `
+              <tr>
+                <td><strong>${UI.escape(s.title)}</strong></td>
+                <td>${UI.escape(s.author_names || "-")}</td>
+                <td>${UI.escape(s.notes || "-")}</td>
+                <td>${UI.fmtDate(s.created_at)}</td>
+                <td><button class="btn btn-sm btn-danger" onclick="removeSavedBookItem(${s.id})">Remove</button></td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No saved books yet. Bookmark titles from Catalogue or OPAC!", "fa-bookmark")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function removeSavedBookItem(id) {
+  try {
+    await apiFetch(`/api/personal/saved-books/${id}`, { method: "DELETE" });
+    UI.toast("Removed from Saved Books", "success");
+    renderSavedBooksModule();
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderReadingHistoryModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading your Reading History...");
+  try {
+    const items = await apiFetch("/api/personal/reading-history");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>Reading History</h1><p>Track books &amp; e-resources you are currently reading or completed</p></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-pen-to-square"></i> Log Reading Entry</span></div>
+          <form id="rhAddForm" style="display:grid;gap:10px;">
+            <div class="form-group"><label>Book / Resource Title *</label><input id="rhTitle" class="form-control" required></div>
+            <div class="form-grid">
+              <div class="form-group"><label>Author</label><input id="rhAuthor" class="form-control"></div>
+              <div class="form-group"><label>Progress (%)</label><input id="rhPct" type="number" min="0" max="100" value="35" class="form-control"></div>
+            </div>
+            <div class="form-group"><label>Notes</label><textarea id="rhNotes" class="form-control" rows="2"></textarea></div>
+            <button type="submit" class="btn btn-primary">Save Reading Progress</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-clock-rotate-left"></i> My Reading Log (${items.length})</span></div>
+          ${items.length ? `
+            <div class="table-wrap"><table class="data-table">
+              <thead><tr><th>Title</th><th>Progress</th><th>Status</th><th>Last Read</th><th>Action</th></tr></thead>
+              <tbody>${items.map((h) => `
+                <tr>
+                  <td><strong>${UI.escape(h.title)}</strong><br><small style="color:var(--text-muted);">${UI.escape(h.author_names || "")}</small></td>
+                  <td>${h.progress_percent}%</td>
+                  <td>${UI.statusBadge(h.status)}</td>
+                  <td>${UI.fmtDate(h.last_read_at)}</td>
+                  <td><button class="btn btn-sm btn-danger" onclick="deleteReadingEntry(${h.id})"><i class="fa-solid fa-trash"></i></button></td>
+                </tr>
+              `).join("")}</tbody>
+            </table></div>
+          ` : UI.emptyHtml("No reading history logged yet.")}
+        </div>
+      </div>
+    `;
+    document.getElementById("rhAddForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const pct = Number(document.getElementById("rhPct").value || 0);
+        await apiFetch("/api/personal/reading-history", {
+          method: "POST",
+          body: JSON.stringify({
+            title: document.getElementById("rhTitle").value.trim(),
+            author_names: document.getElementById("rhAuthor").value.trim() || null,
+            progress_percent: pct,
+            status: pct >= 100 ? "completed" : "reading",
+            notes: document.getElementById("rhNotes").value.trim() || null,
+          }),
+        });
+        UI.toast("Reading progress saved!", "success");
+        renderReadingHistoryModule();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function deleteReadingEntry(id) {
+  try {
+    await apiFetch(`/api/personal/reading-history/${id}`, { method: "DELETE" });
+    UI.toast("Reading history entry deleted", "success");
+    renderReadingHistoryModule();
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function renderAccountSettingsModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading account settings...");
+  try {
+    const p = await apiFetch("/api/personal/profile");
+    root.innerHTML = `
+      <div class="section-header"><div><h1>Account Settings &amp; Security</h1><p>Customize reading goals, email alerts, and account password</p></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-sliders"></i> Library Preferences</span></div>
+          <form id="acctPrefForm" style="display:grid;gap:12px;">
+            <div class="form-group"><label>Annual Reading Goal (Books)</label><input id="setGoal" type="number" min="1" max="500" class="form-control" value="${p.reading_goal_books}"></div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;">
+              <input id="setEmailNotif" type="checkbox" ${p.email_notifications ? "checked" : ""}> Receive email notifications for due dates, OTPs, and reservations
+            </label>
+            <button type="submit" class="btn btn-primary">Save Preferences</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-key"></i> Change Password</span></div>
+          <form id="acctPwdForm" style="display:grid;gap:10px;">
+            <div class="form-group"><label>Current Password</label><input id="setCurrPwd" type="password" class="form-control" required></div>
+            <div class="form-group"><label>New Password</label><input id="setNewPwd" type="password" class="form-control" minlength="6" required></div>
+            <div class="form-group"><label>Confirm New Password</label><input id="setConfPwd" type="password" class="form-control" minlength="6" required></div>
+            <button type="submit" class="btn btn-outline">Update Password</button>
+          </form>
+        </div>
+      </div>
+    `;
+    document.getElementById("acctPrefForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/api/personal/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            reading_goal_books: Number(document.getElementById("setGoal").value || 12),
+            email_notifications: document.getElementById("setEmailNotif").checked,
+          }),
+        });
+        UI.toast("Account preferences updated!", "success");
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+    document.getElementById("acctPwdForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const np = document.getElementById("setNewPwd").value;
+      if (np !== document.getElementById("setConfPwd").value) {
+        UI.toast("New password and confirmation do not match", "error");
+        return;
+      }
+      try {
+        await apiFetch("/api/auth/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            current_password: document.getElementById("setCurrPwd").value,
+            new_password: np,
+          }),
+        });
+        UI.toast("Password changed cleanly!", "success");
+        document.getElementById("acctPwdForm").reset();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
 }
 
 async function reserveTitle(bookId) {
