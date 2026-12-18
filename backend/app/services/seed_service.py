@@ -60,7 +60,12 @@ def ensure_seed_data(db: Session) -> None:
     seed_fresh_real_library_data(db, reset_first=False)
 
 
-def clean_reset_database(db: Session, keep_user_id: int | None = None, keep_superadmin: bool = True) -> dict:
+def clean_reset_database(
+    db: Session,
+    keep_user_id: int | None = None,
+    keep_superadmin: bool = True,
+    commit: bool = True,
+) -> dict:
     """
     Remove all operational & demo data (books, copies, members, students, faculty,
     circulation, fines, acquisitions, serials, digital resources, donations,
@@ -129,7 +134,8 @@ def clean_reset_database(db: Session, keep_user_id: int | None = None, keep_supe
         deleted_counts["user_profiles"] = db.query(UserProfile).delete(synchronize_session=False)
         deleted_counts["users"] = db.query(User).delete(synchronize_session=False)
 
-    db.commit()
+    if commit:
+        db.commit()
     return deleted_counts
 
 
@@ -138,10 +144,10 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
     Populate GRANTHIKA with genuine published textbooks fetched from Open Library
     (with real ISBN-13s, real authors, real publishers, real page counts, and real Open Library cover URLs),
     real academic journals, open-access digital books, multi-branch students & faculty,
-    and active circulation/acquisition records.
+    and active circulation/acquisition records in minimal SQL round trips.
     """
     if reset_first:
-        clean_reset_database(db, keep_superadmin=False)
+        clean_reset_database(db, keep_superadmin=False, commit=False)
 
     roles_data = [
         ("super_admin", "Super Admin", "Full system administration, libraries, roles, audit logs, and settings"),
@@ -284,6 +290,7 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
         ("guest1", "guest@granthalaya.edu", "Guest@123", "Dr. Elena Rostova (Visiting)", "guest", b_ref.id, d_mgmt.id, "VIS-2026-09", "Public Policy", "Visiting Fellow"),
     ]
     user_map: dict[str, User] = {}
+    profiles_pending: list[tuple[User, str, str, str]] = []
     for uname, email, pwd, fname, rcode, bid, did, roll, br_name, yr in users_seed:
         u = User(
             username=uname,
@@ -301,9 +308,13 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
             access_expires_at=None,
         )
         db.add(u)
-        db.flush()
-        db.add(UserProfile(user_id=u.id, roll_number=roll, branch_name=br_name, academic_year=yr, preferred_language="English", reading_goal_books=18))
         user_map[uname] = u
+        profiles_pending.append((u, roll, br_name, yr))
+    db.flush()
+    db.add_all([
+        UserProfile(user_id=u.id, roll_number=roll, branch_name=br_name, academic_year=yr, preferred_language="English", reading_goal_books=18)
+        for u, roll, br_name, yr in profiles_pending
+    ])
 
     today = date.today()
     m_fac = Member(user_id=user_map["faculty1"].id, member_code="MEM-FAC-0001", barcode="MBR000001", category_id=mc_fac.id, library_id=lib.id, branch_id=b_eng.id, department_id=d_cse.id, full_name="Prof. Siddharth Sharma", enrollment_number="FAC-CSE-014", course="CSE", designation="Faculty / Staff", email="sharma.faculty@granthalaya.edu", phone="+91-9810000005", issue_date=today - timedelta(days=180), expiry_date=today + timedelta(days=1460), status="active")
@@ -361,11 +372,10 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
     pub_cache: dict[str, Publisher] = {}
     auth_cache: dict[str, Author] = {}
 
-    def get_pub(name: str, code: str, city: str = "", country: str = "") -> Publisher:
+    def get_pub(name: str, code: str) -> Publisher:
         if name not in pub_cache:
-            p = Publisher(name=name, code=code, city=city or None, country=country or None)
+            p = Publisher(name=name, code=code)
             db.add(p)
-            db.flush()
             pub_cache[name] = p
         return pub_cache[name]
 
@@ -373,7 +383,6 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
         if name not in auth_cache:
             a = Author(name=name, sort_name=name)
             db.add(a)
-            db.flush()
             auth_cache[name] = a
         return auth_cache[name]
 
@@ -404,13 +413,18 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
         ("9788170001232", "8170001234", "Five Laws of Library Science", "Reprint", 2006, 449, "450.00", "Ess Ess Publications", "ESS", ["S. R. Ranganathan"], c_lis, s_lct, cl_025_4, "025.4", "025.4 RAN", None, "Classic foundational treatise on library organization by Dr. S. R. Ranganathan.", False, True, "reference", "R-REF-01", "S-01", 1, 1),
     ]
 
-    created_books: list[Book] = []
-    created_copies_by_isbn: dict[str, list[BookCopy]] = {}
-    acc_seq = 1
-    bc_seq = 101
+    # Pre-create publishers & authors in 1 batch flush
+    for row in real_books:
+        get_pub(row[7], row[8])
+        for a_name in row[9]:
+            get_auth(a_name)
+    for pub_n, pub_c in [("ACM Press", "ACM"), ("IEEE Computer Society", "IEEE"), ("Nature Portfolio", "NATR"), ("IEEE", "IEEEM")]:
+        get_pub(pub_n, pub_c)
+    db.flush()
 
-    for idx, (isbn13, isbn10, title, edition, year, pages, price, pub_name, pub_code, auth_names, cat, subj, cls_obj, ddc, call_no, cover_url, desc, pop, ref_only, mat_type, rack, shelf, tot_c, avail_c) in enumerate(real_books, start=1):
-        pub = get_pub(pub_name, pub_code)
+    created_books: list[Book] = []
+    for isbn13, isbn10, title, edition, year, pages, price, pub_name, pub_code, auth_names, cat, subj, cls_obj, ddc, call_no, cover_url, desc, pop, ref_only, mat_type, rack, shelf, tot_c, avail_c in real_books:
+        pub = pub_cache[pub_name]
         bk = Book(
             isbn13=isbn13,
             isbn10=isbn10,
@@ -439,17 +453,19 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
             created_by=user_map["librarian"].id,
         )
         db.add(bk)
-        db.flush()
         created_books.append(bk)
+    db.flush()
 
+    created_copies_by_isbn: dict[str, list[BookCopy]] = {}
+    acc_seq = 1
+    for idx, (bk, row) in enumerate(zip(created_books, real_books), start=1):
+        isbn13, _, _, _, _, _, price, _, _, auth_names, _, _, _, _, _, _, _, _, ref_only, _, rack, shelf, tot_c, avail_c = row
         for order_i, a_name in enumerate(auth_names, start=1):
-            auth_obj = get_auth(a_name)
-            db.add(BookAuthor(book_id=bk.id, author_id=auth_obj.id, role="author", author_order=order_i))
+            db.add(BookAuthor(book_id=bk.id, author_id=auth_cache[a_name].id, role="author", author_order=order_i))
 
         copies_for_book = []
         branch_id = b_ref.id if ref_only else b_eng.id
         for c_i in range(tot_c):
-            # Preserve predictable ACC-2026-0001 / BK00000101 on first book & issued copies when avail < tot
             status_copy = "issued" if (c_i == 0 and avail_c < tot_c) else "available"
             cp = BookCopy(
                 book_id=bk.id,
@@ -463,11 +479,10 @@ def seed_fresh_real_library_data(db: Session, reset_first: bool = True) -> dict:
                 purchase_price=Decimal(price),
             )
             db.add(cp)
-            db.flush()
             copies_for_book.append(cp)
             acc_seq += 1
-            bc_seq += 1
         created_copies_by_isbn[isbn13] = copies_for_book
+    db.flush()
 
     now = datetime.now()
     cp_algo = created_copies_by_isbn["9780262046305"][0]
