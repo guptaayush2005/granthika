@@ -206,13 +206,17 @@ def _ensure_user_profile_and_member(
             db.add(member)
 
 
+def _email_delivery_configured() -> bool:
+    return bool(settings.BREVO_API_KEY or settings.EMAIL_WEBHOOK_URL or settings.SMTP_ENABLED)
+
+
 def _create_and_send_otp(
     db: Session,
     email: str,
     purpose: str,
     user_id: Optional[int] = None,
     full_name: str = "Reader",
-) -> tuple[OtpVerification, str, bool]:
+) -> tuple[OtpVerification, str, bool, Optional[str]]:
     now = _utc_now_naive()
     active = (
         db.query(OtpVerification)
@@ -270,8 +274,8 @@ def _create_and_send_otp(
         f"border:1px dashed #c9a227;border-radius:8px;text-align:center;color:#0a1931;'>{otp_code}</div>"
         f"<p style='color:#64748b;font-size:12px;margin-top:16px;'>Never share this code with anyone.</p></div>"
     )
-    email_sent = send_smtp_email(email, subject_label, body_text, body_html)
-    return otp_record, otp_code, email_sent
+    email_sent, email_error = send_smtp_email(email, subject_label, body_text, body_html)
+    return otp_record, otp_code, bool(email_sent), email_error
 
 
 def _verify_otp_code(db: Session, email: str, purpose: str, otp: str) -> OtpVerification:
@@ -413,7 +417,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     )
 
     if use_otp_flow:
-        _, otp_code, email_sent = _create_and_send_otp(
+        _, otp_code, email_sent, email_error = _create_and_send_otp(
             db,
             email=normalized_email,
             purpose="register",
@@ -427,7 +431,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
             module="authentication",
             entity_type="user",
             entity_id=user.id,
-            details={"email_sent": email_sent},
+            details={"email_sent": email_sent, "email_error": email_error},
             request=request,
         )
         db.commit()
@@ -435,7 +439,11 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
             "message": (
                 "Registration created! Enter the 6-digit OTP sent to your email within 5 minutes to activate your account."
                 if email_sent
-                else "Registration created! Configure SMTP for live emails, or use the development OTP code to verify."
+                else (
+                    f"Account created, but email OTP could not be sent ({email_error}). Configure email delivery on server."
+                    if not settings.APP_DEBUG
+                    else "Account created! Email delivery is disabled locally — use the development OTP code below."
+                )
             ),
             "user_id": user.id,
             "username": user.username,
@@ -445,8 +453,9 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
             "expires_in_seconds": settings.OTP_EXPIRE_MINUTES * 60,
             "cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
             "email_sent": email_sent,
+            "email_error": email_error if not email_sent else None,
         }
-        if settings.APP_DEBUG and not settings.SMTP_ENABLED:
+        if settings.APP_DEBUG and not email_sent:
             resp["dev_otp"] = otp_code
         return resp
 
@@ -537,26 +546,27 @@ def resend_otp(payload: OtpResendRequest, request: Request, db: Session = Depend
     if payload.purpose == "register" and user.is_verified:
         raise HTTPException(status_code=400, detail="This account is already verified. Please sign in.")
 
-    _, otp_code, email_sent = _create_and_send_otp(
+    _, otp_code, email_sent, email_error = _create_and_send_otp(
         db,
         email=email,
         purpose=payload.purpose,
         user_id=user.id,
         full_name=user.full_name,
     )
-    log_audit(db, user=user, action="auth.resend_otp", module="authentication", details={"purpose": payload.purpose}, request=request)
+    log_audit(db, user=user, action="auth.resend_otp", module="authentication", details={"purpose": payload.purpose, "email_sent": email_sent, "email_error": email_error}, request=request)
     db.commit()
     resp = {
         "message": (
             f"A fresh 6-digit OTP has been sent to {email}."
             if email_sent
-            else "A fresh 6-digit OTP has been generated (SMTP disabled in local dev)."
+            else f"Could not send email OTP ({email_error})."
         ),
         "expires_in_seconds": settings.OTP_EXPIRE_MINUTES * 60,
         "cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
         "email_sent": email_sent,
+        "email_error": email_error if not email_sent else None,
     }
-    if settings.APP_DEBUG and not settings.SMTP_ENABLED:
+    if settings.APP_DEBUG and not email_sent:
         resp["dev_otp"] = otp_code
     return resp
 
@@ -605,7 +615,7 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
 
     # Also generate a 6-digit hashed OTP for quick password reset
     try:
-        _, otp_code, email_sent = _create_and_send_otp(
+        _, otp_code, email_sent, email_error = _create_and_send_otp(
             db,
             email=email,
             purpose="reset_password",
@@ -614,26 +624,27 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
         )
     except HTTPException:
         otp_code = None
-        email_sent = send_smtp_email(
+        email_sent, email_error = send_smtp_email(
             user.email,
             "GRANTHIKA Password Reset Request",
             f"Hello {user.full_name},\n\nUse this reset token within {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes:\n{token}\n",
         )
 
-    log_audit(db, user=user, action="auth.forgot_password", module="authentication", request=request)
+    log_audit(db, user=user, action="auth.forgot_password", module="authentication", details={"email_sent": email_sent, "email_error": email_error}, request=request)
     db.commit()
 
     resp = {
         "message": (
             "A 6-digit OTP and password reset instructions have been sent to your registered email."
             if email_sent
-            else "Password reset OTP/token generated."
+            else f"Password reset email could not be sent ({email_error})."
         ),
         "otp_sent": email_sent,
+        "email_error": email_error if not email_sent else None,
     }
     if settings.APP_DEBUG:
         resp["dev_reset_token"] = token
-        if otp_code and not settings.SMTP_ENABLED:
+        if otp_code and not email_sent:
             resp["dev_otp"] = otp_code
     return resp
 

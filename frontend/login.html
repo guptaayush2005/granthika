@@ -388,7 +388,10 @@
         document.getElementById("registerForm").reset();
         openAuthTab("otp");
         startOtpTimers(res.expires_in_seconds || 300, res.cooldown_seconds || 60);
-        setAuthAlert(res.message, "success");
+        setAuthAlert(res.message, res.email_sent ? "success" : "error");
+        if (!res.email_sent && res.email_error) {
+          UI.toast(res.message, "error");
+        }
         if (res.dev_otp) {
           document.getElementById("otpCodeInput").value = res.dev_otp;
           UI.toast(`Local dev OTP auto-filled: ${res.dev_otp}`, "info");
@@ -438,7 +441,7 @@
           body: JSON.stringify({ email: pendingOtpEmail, purpose: "register" }),
         });
         startOtpTimers(res.expires_in_seconds || 300, res.cooldown_seconds || 60);
-        setAuthAlert(res.message, "success");
+        setAuthAlert(res.message, res.email_sent ? "success" : "error");
         if (res.dev_otp) {
           document.getElementById("otpCodeInput").value = res.dev_otp;
           UI.toast(`Local dev OTP: ${res.dev_otp}`, "info");
@@ -461,8 +464,8 @@
           skipAuth: true,
           body: JSON.stringify({ email }),
         });
-        setAuthAlert(res.message, "success");
-        UI.toast(res.message, "success");
+        setAuthAlert(res.message, res.otp_sent ? "success" : "error");
+        UI.toast(res.message, res.otp_sent ? "success" : "error");
         if (res.dev_otp) {
           document.getElementById("resetOtp").value = res.dev_otp;
         }
@@ -508,8 +511,8 @@
           body: JSON.stringify(payload),
         });
         openAuthTab("login");
-        setAuthAlert(res.message, "success");
-        UI.toast(res.message, "success");
+        setAuthAlert(res.message, res.otp_sent ? "success" : "error");
+        UI.toast(res.message, res.otp_sent ? "success" : "error");
       } catch (err) {
         setAuthAlert(err.message, "error");
         UI.toast(err.message, "error");

@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "library@institution.edu"
     SMTP_FROM_NAME: str = "GRANTHIKA Library System"
 
+    # Free HTTPS Email Relays (bypass Render free-tier outbound SMTP port blocks)
+    BREVO_API_KEY: str = ""
+    EMAIL_WEBHOOK_URL: str = ""
+    EMAIL_WEBHOOK_SECRET: str = ""
+
     # Email OTP Settings (free SMTP + hashed storage)
     OTP_EXPIRE_MINUTES: int = 5
     OTP_RESEND_COOLDOWN_SECONDS: int = 60

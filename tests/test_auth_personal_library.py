@@ -97,6 +97,8 @@ def test_registration_validation_duplicate_and_otp_lifecycle():
     assert reg.status_code == 200, reg.text
     reg_data = reg.json()
     assert reg_data["otp_required"] is True
+    assert reg_data["email_sent"] is False
+    assert isinstance(reg_data["email_sent"], bool)
     otp_code = reg_data["dev_otp"]
     assert len(otp_code) == 6
 
