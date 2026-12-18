@@ -748,4 +748,32 @@ CREATE TABLE IF NOT EXISTS library_settings (
     CONSTRAINT fk_ls_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS book_donations (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    donation_number VARCHAR(50) NOT NULL UNIQUE,
+    donor_user_id BIGINT UNSIGNED NOT NULL,
+    member_id BIGINT UNSIGNED NULL,
+    title VARCHAR(300) NOT NULL,
+    author_names VARCHAR(255),
+    isbn VARCHAR(30),
+    publisher_name VARCHAR(200),
+    publication_year INT NULL,
+    book_condition ENUM('new','good','fair') NOT NULL DEFAULT 'good',
+    quantity INT NOT NULL DEFAULT 1,
+    notes TEXT,
+    status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+    reviewed_by BIGINT UNSIGNED NULL,
+    reviewed_at TIMESTAMP NULL,
+    review_notes VARCHAR(255),
+    created_book_id BIGINT UNSIGNED NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_don_user (donor_user_id),
+    INDEX idx_don_status (status),
+    CONSTRAINT fk_don_user FOREIGN KEY (donor_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_don_member FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL,
+    CONSTRAINT fk_don_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_don_book FOREIGN KEY (created_book_id) REFERENCES books(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
 SET FOREIGN_KEY_CHECKS = 1;

@@ -405,6 +405,24 @@ def update_book(
     return opac_book_detail(book.id, db)
 
 
+@router.put("/api/books/{book_id}/reference-only")
+def toggle_book_reference_only(
+    book_id: int,
+    is_reference_only: bool,
+    request: Request,
+    user: User = Depends(require_roles(STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
+    book = db.query(Book).filter(Book.id == book_id).first()
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found")
+    book.is_reference_only = is_reference_only
+    book.material_type = "reference" if is_reference_only else ("book" if book.material_type == "reference" else book.material_type)
+    log_audit(db, action="BOOK_REFERENCE_ONLY_UPDATED", module="catalog", user=user, entity_type="book", entity_id=book_id, details={"is_reference_only": is_reference_only}, request=request)
+    db.commit()
+    return {"id": book.id, "title": book.title, "is_reference_only": book.is_reference_only}
+
+
 @router.delete("/api/books/{book_id}")
 def delete_book(
     book_id: int,
@@ -644,6 +662,8 @@ async def bulk_import_books(
             call_no = _cell(row, "call_number") or f"{ddc or '000'} {title[:3].upper()}"
             authors_raw = _cell(row, "authors", "")
             author_list = [a.strip() for a in authors_raw.replace(";", ",").split(",") if a.strip()]
+            ref_raw = (_cell(row, "is_reference_only", "false") or "false").lower()
+            is_ref_only = ref_raw in ("true", "1", "yes", "y", "reading_only")
 
             book = Book(
                 isbn13=isbn13,
@@ -660,6 +680,8 @@ async def bulk_import_books(
                 ddc_number=ddc,
                 call_number=call_no,
                 description=_cell(row, "description"),
+                material_type="reference" if is_ref_only else "book",
+                is_reference_only=is_ref_only,
                 library_id=1,
                 created_by=user.id,
             )

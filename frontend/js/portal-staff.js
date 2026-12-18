@@ -11,8 +11,11 @@ function getStaffNav(roleCode) {
   const isAdmin = roleCode === "super_admin" || roleCode === "library_admin";
   const items = [
     { section: "Command", id: "dashboard", label: "Analytics Dashboard", icon: "fa-chart-pie" },
-    { section: "Operations", id: "circulation", label: "Circulation Desk", icon: "fa-right-left" },
+    { section: "Operations", id: "issue_book", label: "Issue Book", icon: "fa-arrow-right-from-bracket" },
+    { section: "Operations", id: "submit_book", label: "Submit / Return Book", icon: "fa-rotate-left" },
+    { section: "Operations", id: "circulation", label: "Circulation & Queue", icon: "fa-right-left" },
     { section: "Operations", id: "books", label: "Books & Cataloguing", icon: "fa-book" },
+    { section: "Operations", id: "donations", label: "Book Donations", icon: "fa-hand-holding-heart" },
     { section: "Operations", id: "members", label: "Membership", icon: "fa-users" },
     { section: "Operations", id: "fines", label: "Fines & Payments", icon: "fa-indian-rupee-sign" },
     { section: "Resources", id: "acquisitions", label: "Acquisition & PO", icon: "fa-cart-flatbed" },
@@ -86,8 +89,11 @@ function switchStaffTab(tabId, preset = "") {
 
   const map = {
     dashboard: renderStaffDashboard,
+    issue_book: renderIssueBookDesk,
+    submit_book: renderSubmitBookDesk,
     circulation: renderCirculationDesk,
     books: () => renderBooksModule(preset),
+    donations: renderDonationsModule,
     members: renderMembersModule,
     fines: renderFinesModule,
     acquisitions: renderAcquisitionsModule,
@@ -103,6 +109,10 @@ function switchStaffTab(tabId, preset = "") {
 }
 
 /* ==================== WHATSAPP OVERDUE ALERT HELPER ==================== */
+function escJs(v) {
+  return String(v || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, " ");
+}
+
 function sendWhatsAppOverdueAlert(memberName, phone, bookTitle, issueNo, dueDateStr, daysOverdue, estFine) {
   let rawPhone = (phone || "").trim();
   if (!rawPhone) {
@@ -289,7 +299,316 @@ async function dispatchReminders() {
   } catch (e) { UI.toast(e.message, "error"); }
 }
 
-/* ==================== 2. CIRCULATION DESK ==================== */
+/* ==================== 2A. DEDICATED ISSUE BOOK DESK ==================== */
+let _lastIssuedBanner = null;
+
+async function renderIssueBookDesk() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading Issue Book desk...");
+  try {
+    const [activeIssues, members, booksData] = await Promise.all([
+      apiFetch("/api/circulation/issues?limit=50"),
+      apiFetch("/api/members?status=active"),
+      apiFetch("/api/books?limit=150"),
+    ]);
+
+    const currentlyIssued = activeIssues.filter((i) => i.status === "issued" || i.status === "overdue");
+    const memberOpts = members.map((m) => `<option value="${UI.escape(m.member_code)}">${UI.escape(m.full_name)} (${UI.escape(m.member_code)} - ${UI.escape(m.category_name)})</option>`).join("");
+    const bookOpts = (booksData.items || []).map((b) => `<option value="${b.id}">${UI.escape(b.title)} ${b.is_reference_only ? "[READING-ROOM ONLY - NON-ISSUABLE]" : `[${b.available_copies}/${b.total_copies} avail]`}</option>`).join("");
+
+    const bannerHtml = _lastIssuedBanner ? `
+      <div class="card" style="margin-bottom:18px;border-left:5px solid var(--success);background:var(--success-bg);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <strong style="color:var(--success);font-size:1rem;"><i class="fa-solid fa-circle-check"></i> Book Issued Successfully!</strong>
+            <p style="font-size:0.86rem;margin-top:4px;">
+              <strong>${UI.escape(_lastIssuedBanner.book_title)}</strong> (${UI.escape(_lastIssuedBanner.accession_number)}) issued to
+              <strong>${UI.escape(_lastIssuedBanner.member_name)}</strong> (${UI.escape(_lastIssuedBanner.member_code)}) &bull;
+              Due Date: <strong>${UI.fmtDate(_lastIssuedBanner.due_date)}</strong> &bull; Ref: <code>${UI.escape(_lastIssuedBanner.issue_number)}</code>
+            </p>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-sm btn-primary" onclick="downloadWithAuth('/api/circulation/issues/${_lastIssuedBanner.id}/receipt/pdf','${UI.escape(_lastIssuedBanner.issue_number)}.pdf')"><i class="fa-solid fa-file-pdf"></i> Download Receipt</button>
+            <button class="btn btn-sm btn-outline" onclick="_lastIssuedBanner=null;renderIssueBookDesk();">Dismiss</button>
+          </div>
+        </div>
+      </div>
+    ` : "";
+
+    root.innerHTML = `
+      <div class="section-header">
+        <div><h1>Issue Book Desk</h1><p>Verify member &amp; book eligibility live — Reading-Room Only books are strictly non-issuable</p></div>
+        <button class="btn btn-outline btn-sm" onclick="switchStaffTab('submit_book')"><i class="fa-solid fa-rotate-left"></i> Go to Submit / Return</button>
+      </div>
+
+      ${bannerHtml}
+
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-arrow-right-from-bracket"></i> Issue Book to Member</span></div>
+        <form id="dedicatedIssueForm" style="display:grid;gap:16px;">
+          <div class="grid-2">
+            <div style="display:grid;gap:10px;padding:14px;background:var(--bg-surface-2);border-radius:10px;border:1px solid var(--border-color);">
+              <div class="form-group">
+                <label>1. Quick Select Member</label>
+                <select id="issQuickMem" class="form-control"><option value="">-- Select active member --</option>${memberOpts}</select>
+              </div>
+              <div class="form-group">
+                <label>Or Enter Member Code / Barcode *</label>
+                <div style="display:flex;gap:6px;">
+                  <input id="issMemberCode" class="form-control" placeholder="e.g. MEM-STU-0001 or MBR000002" required>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="previewIssueMember()">Verify</button>
+                </div>
+              </div>
+              <div id="issMemberPreview" style="font-size:0.83rem;color:var(--text-secondary);">Select or scan a member to check borrowing limit.</div>
+            </div>
+
+            <div style="display:grid;gap:10px;padding:14px;background:var(--bg-surface-2);border-radius:10px;border:1px solid var(--border-color);">
+              <div class="form-group">
+                <label>2. Quick Pick Book (loads available copy)</label>
+                <select id="issQuickBook" class="form-control"><option value="">-- Select book title --</option>${bookOpts}</select>
+              </div>
+              <div class="form-group">
+                <label>Or Scan Copy Barcode / Accession No *</label>
+                <div style="display:flex;gap:6px;">
+                  <input id="issCopyCode" class="form-control" placeholder="e.g. BK00000201 or ACC-2026-0003" required>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="previewIssueCopy()">Verify</button>
+                </div>
+              </div>
+              <div id="issCopyPreview" style="font-size:0.83rem;color:var(--text-secondary);">Scan or pick a book copy to verify issuable status.</div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+            <div class="form-group" style="flex:1;min-width:220px;"><label>Remarks (optional)</label><input id="issBookRemarks" class="form-control" placeholder="e.g. Semester textbook loan"></div>
+            <button type="submit" id="confirmIssueBtn" class="btn btn-primary btn-lg"><i class="fa-solid fa-check"></i> Confirm &amp; Issue Book</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title"><i class="fa-solid fa-book-open-reader"></i> Currently Issued Books (${currentlyIssued.length})</span>
+          <span class="badge badge-info">Visible Live</span>
+        </div>
+        ${currentlyIssued.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Issue No</th><th>Issued To (Member)</th><th>Book Title</th><th>Copy / Barcode</th><th>Issued On</th><th>Due Date</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${currentlyIssued.map((i) => `
+              <tr>
+                <td><strong>${UI.escape(i.issue_number)}</strong></td>
+                <td><strong>${UI.escape(i.member_name)}</strong><br><small>${UI.escape(i.member_code)} &bull; ${UI.escape(i.member_phone || "-")}</small></td>
+                <td>${UI.escape(i.book_title)}</td>
+                <td>${UI.escape(i.accession_number)}<br><code>${UI.escape(i.barcode)}</code></td>
+                <td>${UI.fmtDate(i.issue_date)}</td>
+                <td>${UI.fmtDate(i.due_date)} ${i.days_overdue > 0 ? `<br><small style="color:var(--danger);font-weight:700;">${i.days_overdue}d overdue (${UI.fmtMoney(i.estimated_fine)})</small>` : ""}</td>
+                <td>${UI.statusBadge(i.status)}</td>
+                <td style="display:flex;gap:5px;flex-wrap:wrap;">
+                  ${i.status === "overdue" ? `<button class="btn btn-sm btn-success" style="background:#16a34a;border-color:#16a34a;" onclick="sendWhatsAppOverdueAlert('${escJs(i.member_name)}','${escJs(i.member_phone)}','${escJs(i.book_title)}','${escJs(i.issue_number)}','${UI.fmtDate(i.due_date)}',${i.days_overdue},${i.estimated_fine})"><i class="fa-brands fa-whatsapp"></i></button>` : ""}
+                  <button class="btn btn-sm btn-outline" onclick="downloadWithAuth('/api/circulation/issues/${i.id}/receipt/pdf','${UI.escape(i.issue_number)}.pdf')"><i class="fa-solid fa-file-pdf"></i> Receipt</button>
+                </td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No books are currently issued out.", "fa-book-open")}
+      </div>
+    `;
+
+    document.getElementById("issQuickMem").onchange = (e) => {
+      if (e.target.value) {
+        document.getElementById("issMemberCode").value = e.target.value;
+        previewIssueMember();
+      }
+    };
+
+    document.getElementById("issQuickBook").onchange = async (e) => {
+      const bid = e.target.value;
+      if (!bid) return;
+      try {
+        const detail = await apiFetch(`/api/opac/books/${bid}`);
+        const availCopy = (detail.copies || []).find((c) => c.availability_status === "available") || (detail.copies || [])[0];
+        if (availCopy) {
+          document.getElementById("issCopyCode").value = availCopy.barcode;
+          previewIssueCopy();
+        } else {
+          document.getElementById("issCopyCode").value = "";
+          document.getElementById("issCopyPreview").innerHTML = `<span class="badge badge-danger">No physical copies registered for this book.</span>`;
+        }
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+
+    document.getElementById("dedicatedIssueForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiFetch("/api/circulation/issue", {
+          method: "POST",
+          body: JSON.stringify({
+            member_identifier: document.getElementById("issMemberCode").value.trim(),
+            copy_identifier: document.getElementById("issCopyCode").value.trim(),
+            remarks: document.getElementById("issBookRemarks").value.trim() || null,
+          }),
+        });
+        _lastIssuedBanner = res;
+        UI.toast(`Issued '${res.book_title}' to ${res.member_name}!`, "success");
+        renderIssueBookDesk();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function previewIssueMember() {
+  const val = document.getElementById("issMemberCode").value.trim();
+  const box = document.getElementById("issMemberPreview");
+  if (!val) return;
+  box.innerHTML = "Checking member...";
+  try {
+    const m = await apiFetch(`/api/circulation/member-lookup/${encodeURIComponent(val)}`);
+    box.innerHTML = `
+      <div style="padding:10px;border-radius:8px;background:var(--bg-surface);border:1px solid ${m.can_borrow ? "var(--success)" : "var(--danger)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>${UI.escape(m.full_name)}</strong>
+          ${m.can_borrow ? '<span class="badge badge-success">Eligible</span>' : '<span class="badge badge-danger">Blocked</span>'}
+        </div>
+        <div style="font-size:0.78rem;margin-top:4px;">
+          ${UI.escape(m.category_name)} &bull; Active Loans: <strong>${m.active_loans}/${m.max_books}</strong> &bull;
+          Unpaid Fines: <strong>${UI.fmtMoney(m.unpaid_fines)}</strong> &bull; Valid: ${UI.fmtDate(m.expiry_date)}
+        </div>
+        ${m.block_reason ? `<div style="color:var(--danger);font-weight:700;font-size:0.78rem;margin-top:4px;">${UI.escape(m.block_reason)}</div>` : ""}
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = `<span style="color:var(--danger);">${UI.escape(err.message)}</span>`;
+  }
+}
+
+async function previewIssueCopy() {
+  const val = document.getElementById("issCopyCode").value.trim();
+  const box = document.getElementById("issCopyPreview");
+  const btn = document.getElementById("confirmIssueBtn");
+  if (!val) return;
+  box.innerHTML = "Checking copy...";
+  try {
+    const c = await apiFetch(`/api/circulation/copy-lookup/${encodeURIComponent(val)}`);
+    if (btn) btn.disabled = !c.issuable;
+    box.innerHTML = `
+      <div style="padding:10px;border-radius:8px;background:var(--bg-surface);border:1px solid ${c.issuable ? "var(--success)" : "var(--danger)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong>${UI.escape(c.title)}</strong>
+          ${c.is_reference_only ? '<span class="badge badge-danger">NON-ISSUABLE (Reading Only)</span>' : (c.issuable ? '<span class="badge badge-success">Issuable</span>' : `<span class="badge badge-danger">${UI.escape(c.availability_status)}</span>`)}
+        </div>
+        <div style="font-size:0.78rem;margin-top:4px;">
+          Accession: <strong>${UI.escape(c.accession_number)}</strong> &bull; Rack/Shelf: <strong>${UI.escape(c.rack_number || "-")}/${UI.escape(c.shelf_number || "-")}</strong>
+        </div>
+        ${c.block_reason ? `<div style="color:var(--danger);font-weight:700;font-size:0.78rem;margin-top:4px;"><i class="fa-solid fa-ban"></i> ${UI.escape(c.block_reason)}</div>` : ""}
+      </div>
+    `;
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    box.innerHTML = `<span style="color:var(--danger);">${UI.escape(err.message)}</span>`;
+  }
+}
+
+/* ==================== 2B. DEDICATED SUBMIT / RETURN BOOK DESK ==================== */
+let _lastReturnedBanner = null;
+
+async function renderSubmitBookDesk() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading Book Submit / Return desk...");
+  try {
+    const issues = await apiFetch("/api/circulation/issues?limit=100");
+    const activeLoans = issues.filter((i) => i.status === "issued" || i.status === "overdue");
+    const returnedLoans = issues.filter((i) => i.status === "returned" || i.status === "lost").slice(0, 15);
+
+    const bannerHtml = _lastReturnedBanner ? `
+      <div class="card" style="margin-bottom:18px;border-left:5px solid var(--royal-600);background:var(--info-bg);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <strong style="color:var(--royal-600);font-size:1rem;"><i class="fa-solid fa-box-archive"></i> Book Submitted / Returned (${UI.escape(_lastReturnedBanner.return_number)})</strong>
+            <p style="font-size:0.86rem;margin-top:4px;">
+              Issue: <code>${UI.escape(_lastReturnedBanner.issue_number)}</code> &bull; Overdue: <strong>${_lastReturnedBanner.days_overdue} day(s)</strong> &bull;
+              Assessed Fine: <strong>${UI.fmtMoney(_lastReturnedBanner.total_fine)}</strong> &bull; Copy Status: ${UI.statusBadge(_lastReturnedBanner.copy_status)}
+            </p>
+          </div>
+          <button class="btn btn-sm btn-outline" onclick="_lastReturnedBanner=null;renderSubmitBookDesk();">Dismiss</button>
+        </div>
+      </div>
+    ` : "";
+
+    root.innerHTML = `
+      <div class="section-header">
+        <div><h1>Submit / Return Book Desk</h1><p>Scan barcode or click any active loan below to process book submission and calculate fines</p></div>
+        <button class="btn btn-primary btn-sm" onclick="switchStaffTab('issue_book')"><i class="fa-solid fa-arrow-right-from-bracket"></i> Go to Issue Book</button>
+      </div>
+
+      ${bannerHtml}
+
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-rotate-left"></i> Process Book Submission</span></div>
+        <form id="dedicatedSubmitForm" class="form-grid" style="align-items:end;">
+          <div class="form-group"><label>Copy Barcode / Accession / Issue No *</label><input id="subIdent" class="form-control" placeholder="e.g. BK00000101 or ISS-2026-0001" required></div>
+          <div class="form-group"><label>Book Condition</label>
+            <select id="subCond" class="form-control"><option value="good">Good</option><option value="damaged">Damaged</option><option value="lost">Lost</option></select>
+          </div>
+          <div class="form-group"><label>Damage / Lost Charge</label><input id="subCharge" type="number" step="0.01" class="form-control" value="0"></div>
+          <div class="form-group"><button type="submit" class="btn btn-gold btn-lg"><i class="fa-solid fa-check-double"></i> Submit / Return Book</button></div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-list-check"></i> Active Issued Books Pending Return (${activeLoans.length})</span></div>
+        ${activeLoans.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Issue No</th><th>Member</th><th>Book Title</th><th>Barcode</th><th>Due Date</th><th>Overdue / Est. Fine</th><th>Actions</th></tr></thead>
+            <tbody>${activeLoans.map((i) => `
+              <tr>
+                <td><strong>${UI.escape(i.issue_number)}</strong></td>
+                <td><strong>${UI.escape(i.member_name)}</strong><br><small>${UI.escape(i.member_code)}</small></td>
+                <td>${UI.escape(i.book_title)}</td>
+                <td><code>${UI.escape(i.barcode)}</code></td>
+                <td>${UI.fmtDate(i.due_date)}</td>
+                <td>${i.days_overdue > 0 ? `<span class="badge badge-danger">${i.days_overdue}d &bull; ${UI.fmtMoney(i.estimated_fine)}</span>` : `<span class="badge badge-success">On Time</span>`}</td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-sm btn-primary" onclick="document.getElementById('subIdent').value='${escJs(i.barcode)}';document.getElementById('subIdent').focus();">Select to Submit</button>
+                  ${i.status === "overdue" ? `<button class="btn btn-sm btn-success" style="background:#16a34a;border-color:#16a34a;" onclick="sendWhatsAppOverdueAlert('${escJs(i.member_name)}','${escJs(i.member_phone)}','${escJs(i.book_title)}','${escJs(i.issue_number)}','${UI.fmtDate(i.due_date)}',${i.days_overdue},${i.estimated_fine})"><i class="fa-brands fa-whatsapp"></i></button>` : ""}
+                </td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("All issued books have been returned!", "fa-circle-check")}
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title"><i class="fa-solid fa-clock-rotate-left"></i> Recently Submitted / Returned Books</span></div>
+        ${returnedLoans.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Issue No</th><th>Member</th><th>Book Title</th><th>Issued</th><th>Returned</th><th>Status</th></tr></thead>
+            <tbody>${returnedLoans.map((i) => `
+              <tr><td><strong>${UI.escape(i.issue_number)}</strong></td><td>${UI.escape(i.member_name)}</td><td>${UI.escape(i.book_title)}</td><td>${UI.fmtDate(i.issue_date)}</td><td>${UI.fmtDate(i.return_date)}</td><td>${UI.statusBadge(i.status)}</td></tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No recent returns yet.")}
+      </div>
+    `;
+
+    document.getElementById("dedicatedSubmitForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiFetch("/api/circulation/return", {
+          method: "POST",
+          body: JSON.stringify({
+            issue_or_copy_identifier: document.getElementById("subIdent").value.trim(),
+            condition_on_return: document.getElementById("subCond").value,
+            damage_charge: Number(document.getElementById("subCharge").value || 0),
+          }),
+        });
+        _lastReturnedBanner = res;
+        UI.toast(`Book returned (${res.return_number})! Fine: ${UI.fmtMoney(res.total_fine)}`, "success");
+        renderSubmitBookDesk();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+/* ==================== 2C. CIRCULATION & QUEUE ==================== */
 async function renderCirculationDesk() {
   const root = document.getElementById("portalMain");
   root.innerHTML = UI.loadingHtml("Loading circulation desk...");
@@ -481,12 +800,13 @@ async function renderBooksModule(preset = "") {
             <thead><tr><th>Title &amp; Authors</th><th>ISBN-13</th><th>DDC / Call No</th><th>Category</th><th>Copies</th><th>Actions</th></tr></thead>
             <tbody>${data.items.map((b) => `
               <tr>
-                <td><strong>${UI.escape(b.title)}</strong><br><small style="color:var(--text-muted);">${UI.escape((b.authors || []).join(", ") || "-")}</small></td>
+                <td><strong>${UI.escape(b.title)}</strong> ${b.is_reference_only ? '<span class="badge badge-danger">Reading Only (Non-Issuable)</span>' : '<span class="badge badge-info">Issuable</span>'}<br><small style="color:var(--text-muted);">${UI.escape((b.authors || []).join(", ") || "-")}</small></td>
                 <td>${UI.escape(b.isbn13 || b.isbn10 || "-")}</td>
                 <td>${UI.escape(b.ddc_number || "-")} / <strong>${UI.escape(b.call_number || "-")}</strong></td>
                 <td>${UI.escape(b.category_name || "-")}</td>
                 <td><span class="badge ${b.available_copies > 0 ? "badge-success" : "badge-danger"}">${b.available_copies}/${b.total_copies}</span></td>
                 <td style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button class="btn btn-sm btn-outline" onclick="toggleReferenceOnly(${b.id}, ${!b.is_reference_only})">${b.is_reference_only ? "Allow Issue" : "Reading Only"}</button>
                   <button class="btn btn-sm btn-outline" onclick="openCopiesModal(${b.id})">Copies</button>
                   <button class="btn btn-sm btn-outline" onclick="openCoverModal(${b.id})">Cover</button>
                   <button class="btn btn-sm btn-danger" onclick="deleteBookRecord(${b.id})"><i class="fa-solid fa-trash"></i></button>
@@ -666,6 +986,10 @@ function openAddBookModal() {
         <div class="form-group"><label>Rack</label><input id="bkRack" class="form-control" value="R-CS-01"></div>
         <div class="form-group"><label>Shelf</label><input id="bkShelf" class="form-control" value="S-01"></div>
       </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;padding:8px 10px;background:var(--bg-surface-2);border-radius:8px;border:1px solid var(--border-color);">
+        <input id="bkRefOnly" type="checkbox">
+        <span><strong>Reading-Room Only (Non-Issuable):</strong> Sirf library me hi padhne ke liye (cannot be issued/checked out)</span>
+      </label>
       <div id="dupWarnBox" style="font-size:0.8rem;color:var(--warning);"></div>
       <div style="display:flex;justify-content:flex-end;gap:10px;">
         <button type="button" class="btn btn-outline" onclick="UI.closeModal()">Cancel</button>
@@ -693,6 +1017,8 @@ function openAddBookModal() {
           initial_copies: Number(document.getElementById("bkCopies").value || 1),
           rack_number: document.getElementById("bkRack").value.trim(),
           shelf_number: document.getElementById("bkShelf").value.trim(),
+          is_reference_only: document.getElementById("bkRefOnly").checked,
+          material_type: document.getElementById("bkRefOnly").checked ? "reference" : "book",
         }),
       });
       UI.closeModal();
@@ -791,6 +1117,98 @@ async function deleteBookRecord(id) {
     await apiFetch(`/api/books/${id}`, { method: "DELETE" });
     UI.toast("Book deleted", "success");
     renderBooksModule();
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function toggleReferenceOnly(bookId, newValue) {
+  try {
+    await apiFetch(`/api/books/${bookId}/reference-only?is_reference_only=${newValue}`, { method: "PUT" });
+    UI.toast(newValue ? "Marked as Reading-Room Only (Non-Issuable)" : "Marked as Issuable", "success");
+    renderBooksModule();
+  } catch (e) { UI.toast(e.message, "error"); }
+}
+
+/* ==================== 3B. STUDENT BOOK DONATIONS ==================== */
+async function renderDonationsModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading student & faculty book donations...");
+  try {
+    const rows = await apiFetch("/api/donations");
+    root.innerHTML = `
+      <div class="section-header">
+        <div><h1>Student &amp; Member Book Donations</h1><p>Review book donation offers and accession accepted copies straight into GRANTHIKA catalogue</p></div>
+      </div>
+      <div class="card">
+        ${rows.length ? `
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Donation No</th><th>Donor</th><th>Book Title &amp; Authors</th><th>ISBN / Cond</th><th>Qty</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>${rows.map((d) => `
+              <tr>
+                <td><strong>${UI.escape(d.donation_number)}</strong><br><small>${UI.fmtDate(d.created_at)}</small></td>
+                <td><strong>${UI.escape(d.donor_name || "-")}</strong><br><small>${UI.escape(d.member_code || d.donor_email || "")}</small></td>
+                <td><strong>${UI.escape(d.title)}</strong><br><small>${UI.escape(d.author_names || "-")}</small></td>
+                <td>${UI.escape(d.isbn || "-")} &bull; ${UI.statusBadge(d.book_condition)}</td>
+                <td>${d.quantity}</td>
+                <td>${UI.statusBadge(d.status)}</td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${d.status === "pending" ? `
+                    <button class="btn btn-sm btn-success" onclick="openAcceptDonationModal(${d.id}, '${escJs(d.title)}')">Accept &amp; Add</button>
+                    <button class="btn btn-sm btn-danger" onclick="rejectDonation(${d.id})">Reject</button>
+                  ` : (d.review_notes ? `<small>${UI.escape(d.review_notes)}</small>` : "-")}
+                </td>
+              </tr>
+            `).join("")}</tbody>
+          </table></div>
+        ` : UI.emptyHtml("No book donation requests submitted yet.", "fa-hand-holding-heart")}
+      </div>
+    `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+function openAcceptDonationModal(donId, title) {
+  UI.openModal(`Accept Book Donation: ${UI.escape(title)}`, `
+    <form id="accDonForm" style="display:grid;gap:12px;">
+      <div class="form-grid">
+        <div class="form-group"><label>Rack Number</label><input id="donRack" class="form-control" value="R-DON-01" required></div>
+        <div class="form-group"><label>Shelf Number</label><input id="donShelf" class="form-control" value="S-01" required></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;">
+        <input id="donRefOnly" type="checkbox"> Mark as Reading-Room Only (Non-Issuable)
+      </label>
+      <div class="form-group"><label>Acceptance Note</label><input id="donNote" class="form-control" value="Accepted and accessioned into library stock"></div>
+      <button type="submit" class="btn btn-success"><i class="fa-solid fa-check"></i> Accept &amp; Generate Barcodes</button>
+    </form>
+  `);
+  document.getElementById("accDonForm").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch(`/api/donations/${donId}/decision`, {
+        method: "POST",
+        body: JSON.stringify({
+          approve: true,
+          rack_number: document.getElementById("donRack").value.trim(),
+          shelf_number: document.getElementById("donShelf").value.trim(),
+          is_reference_only: document.getElementById("donRefOnly").checked,
+          review_notes: document.getElementById("donNote").value.trim() || null,
+        }),
+      });
+      UI.closeModal();
+      UI.toast(`Accepted & added ${res.accessioned_copies.length} copy(ies) to catalogue!`, "success");
+      renderDonationsModule();
+    } catch (err) { UI.toast(err.message, "error"); }
+  };
+}
+
+async function rejectDonation(donId) {
+  const reason = prompt("Reason for declining donation (optional):", "Not needed in current collection");
+  if (reason === null) return;
+  try {
+    await apiFetch(`/api/donations/${donId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ approve: false, review_notes: reason }),
+    });
+    UI.toast("Donation updated", "info");
+    renderDonationsModule();
   } catch (e) { UI.toast(e.message, "error"); }
 }
 

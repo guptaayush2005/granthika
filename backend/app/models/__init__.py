@@ -31,6 +31,7 @@ from app.models.circulation import (
 )
 from app.models.operations import (
     BarcodeRecord,
+    BookDonation,
     DigitalResource,
     InventoryVerification,
     InventoryVerificationItem,
@@ -81,6 +82,7 @@ __all__ = [
     "DigitalResource",
     "Notification",
     "BarcodeRecord",
+    "BookDonation",
     "InventoryVerification",
     "InventoryVerificationItem",
 ]

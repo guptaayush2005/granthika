@@ -9,6 +9,7 @@ const MEMBER_NAV = [
   { id: "issued", label: "My Issued Books", icon: "fa-book-bookmark" },
   { id: "reservations", label: "Reservations", icon: "fa-clock" },
   { id: "fines", label: "Fines & Payments", icon: "fa-indian-rupee-sign" },
+  { id: "donate_book", label: "Donate a Book", icon: "fa-hand-holding-heart" },
   { id: "digital", label: "Digital Library", icon: "fa-tablet-screen-button" },
   { id: "card", label: "Membership Card", icon: "fa-id-card" },
 ];
@@ -65,6 +66,7 @@ function switchMemberTab(tabId, queryPreset = "") {
   else if (tabId === "issued") renderMemberIssued();
   else if (tabId === "reservations") renderMemberReservations();
   else if (tabId === "fines") renderMemberFines();
+  else if (tabId === "donate_book") renderDonateBookModule();
   else if (tabId === "digital") renderMemberDigital();
   else if (tabId === "card") renderMemberCard();
   else if (tabId === "recommend") renderFacultyRecommendations();
@@ -113,6 +115,7 @@ async function renderMemberDashboard() {
           <p>Member ID: <strong>${UI.escape(memberState.user.member_code || "Pending")}</strong> &bull; ${UI.escape(memberState.user.role_name)}</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline" onclick="switchMemberTab('donate_book')"><i class="fa-solid fa-hand-holding-heart"></i> Donate a Book</button>
           <button class="btn btn-gold" onclick="switchMemberTab('fine_timeline')"><i class="fa-solid fa-hourglass-half"></i> Check Fine Timeline</button>
           <button class="btn btn-primary" onclick="switchMemberTab('catalogue')"><i class="fa-solid fa-search"></i> Find &amp; Reserve Books</button>
         </div>
@@ -261,6 +264,7 @@ async function renderMemberCatalogue(preset = "") {
         <div class="book-card">
           <div class="book-cover-box">
             <span class="badge badge-gold" style="align-self:flex-start;">${UI.escape(b.ddc_number || "BOOK")}</span>
+            ${b.is_reference_only ? '<span class="badge badge-danger" style="align-self:flex-start;">Reading-Room Only</span>' : ""}
             <div style="font-weight:700;">${UI.escape(b.title)}</div>
           </div>
           <div class="book-card-body">
@@ -270,7 +274,7 @@ async function renderMemberCatalogue(preset = "") {
           </div>
           <div class="book-card-footer">
             <span class="badge ${b.available_copies > 0 ? "badge-success" : "badge-danger"}">${b.available_copies}/${b.total_copies} Avail</span>
-            <button class="btn btn-sm btn-primary" onclick="reserveTitle(${b.id})">Reserve</button>
+            ${b.is_reference_only ? '<span class="badge badge-neutral">Library Use Only</span>' : `<button class="btn btn-sm btn-primary" onclick="reserveTitle(${b.id})">Reserve</button>`}
           </div>
         </div>
       `).join("");
@@ -464,6 +468,86 @@ async function renderMemberCard() {
         </div>
       </div>
     `;
+  } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function renderDonateBookModule() {
+  const root = document.getElementById("portalMain");
+  root.innerHTML = UI.loadingHtml("Loading your book donations...");
+  try {
+    const rows = await apiFetch("/api/donations");
+    root.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h1>Donate a Book to GRANTHIKA</h1>
+          <p>Contribute textbooks, reference volumes, or study guides to help fellow students</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-hand-holding-heart"></i> Submit Book Donation Offer</span></div>
+          <form id="stuDonateForm" style="display:grid;gap:10px;">
+            <div class="form-group"><label>Book Title *</label><input id="dnTitle" class="form-control" placeholder="e.g. Data Communications and Networking" required></div>
+            <div class="form-group"><label>Author(s)</label><input id="dnAuth" class="form-control" placeholder="e.g. Behrouz A. Forouzan"></div>
+            <div class="form-grid">
+              <div class="form-group"><label>ISBN (optional)</label><input id="dnIsbn" class="form-control"></div>
+              <div class="form-group"><label>Publisher</label><input id="dnPub" class="form-control"></div>
+              <div class="form-group"><label>Publication Year</label><input id="dnYear" type="number" class="form-control" placeholder="2023"></div>
+              <div class="form-group"><label>Book Condition</label>
+                <select id="dnCond" class="form-control">
+                  <option value="new">Brand New / Unused</option>
+                  <option value="good" selected>Good Condition</option>
+                  <option value="fair">Fair / Readable</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Quantity (Copies)</label><input id="dnQty" type="number" class="form-control" value="1" min="1" max="50"></div>
+            </div>
+            <div class="form-group"><label>Additional Notes / Handover Details</label><textarea id="dnNotes" class="form-control" rows="2" placeholder="e.g. Available to drop off at Central Library Desk"></textarea></div>
+            <button type="submit" class="btn btn-primary"><i class="fa-solid fa-paper-plane"></i> Submit Book Donation</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span class="card-title"><i class="fa-solid fa-clock-rotate-left"></i> My Donated Books (${rows.length})</span></div>
+          ${rows.length ? `
+            <div class="table-wrap"><table class="data-table">
+              <thead><tr><th>Ref</th><th>Book Title</th><th>Cond / Qty</th><th>Status</th><th>Library Remark</th></tr></thead>
+              <tbody>${rows.map((d) => `
+                <tr>
+                  <td><strong>${UI.escape(d.donation_number)}</strong><br><small>${UI.fmtDate(d.created_at)}</small></td>
+                  <td><strong>${UI.escape(d.title)}</strong><br><small>${UI.escape(d.author_names || "-")}</small></td>
+                  <td>${UI.escape(d.book_condition)} &bull; ${d.quantity}</td>
+                  <td>${UI.statusBadge(d.status)}</td>
+                  <td><small>${UI.escape(d.review_notes || (d.status === "pending" ? "Awaiting librarian review" : "-"))}</small></td>
+                </tr>
+              `).join("")}</tbody>
+            </table></div>
+          ` : UI.emptyHtml("You have not submitted any book donations yet.", "fa-hand-holding-heart")}
+        </div>
+      </div>
+    `;
+
+    document.getElementById("stuDonateForm").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiFetch("/api/donations", {
+          method: "POST",
+          body: JSON.stringify({
+            title: document.getElementById("dnTitle").value.trim(),
+            author_names: document.getElementById("dnAuth").value.trim() || null,
+            isbn: document.getElementById("dnIsbn").value.trim() || null,
+            publisher_name: document.getElementById("dnPub").value.trim() || null,
+            publication_year: document.getElementById("dnYear").value ? Number(document.getElementById("dnYear").value) : null,
+            book_condition: document.getElementById("dnCond").value,
+            quantity: Number(document.getElementById("dnQty").value || 1),
+            notes: document.getElementById("dnNotes").value.trim() || null,
+          }),
+        });
+        UI.toast(`Thank you! Donation ${res.donation_number} submitted for librarian review.`, "success");
+        renderDonateBookModule();
+      } catch (err) { UI.toast(err.message, "error"); }
+    };
   } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
 }
 

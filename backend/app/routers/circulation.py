@@ -83,6 +83,89 @@ def _serialize_issue(iss: BookIssue) -> dict:
     }
 
 
+@router.get("/member-lookup/{identifier}")
+def lookup_member_for_issue(
+    identifier: str,
+    staff: User = Depends(require_roles(STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
+    member = _resolve_member(identifier, db)
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+    max_books = member.max_books_override or (member.category.max_books if member.category else 3)
+    active_loans = db.query(BookIssue).filter(BookIssue.member_id == member.id, BookIssue.status.in_(["issued", "overdue"])).count()
+    unpaid_fines = float(
+        db.query(func.coalesce(func.sum(Fine.balance_amount), 0))
+        .filter(Fine.member_id == member.id, Fine.status.in_(["unpaid", "partial"]))
+        .scalar()
+        or 0
+    )
+    max_fine_limit = float(member.category.max_fine_limit if member.category else Decimal("500.00"))
+    loan_days = member.category.loan_days if member.category else 14
+
+    block_reason = None
+    if member.status != "active":
+        block_reason = f"Member status is '{member.status}'"
+    elif member.expiry_date < date.today():
+        block_reason = "Membership expired"
+    elif active_loans >= max_books:
+        block_reason = f"Borrowing limit reached ({active_loans}/{max_books})"
+    elif unpaid_fines >= max_fine_limit:
+        block_reason = f"Unpaid fines ({unpaid_fines}) exceed limit ({max_fine_limit})"
+
+    return {
+        "id": member.id,
+        "member_code": member.member_code,
+        "barcode": member.barcode,
+        "full_name": member.full_name,
+        "email": member.email,
+        "phone": member.phone,
+        "category_name": member.category.name if member.category else None,
+        "active_loans": active_loans,
+        "max_books": max_books,
+        "loan_days": loan_days,
+        "unpaid_fines": unpaid_fines,
+        "max_fine_limit": max_fine_limit,
+        "expiry_date": member.expiry_date,
+        "status": member.status,
+        "can_borrow": block_reason is None,
+        "block_reason": block_reason,
+    }
+
+
+@router.get("/copy-lookup/{identifier}")
+def lookup_copy_for_issue(
+    identifier: str,
+    staff: User = Depends(require_roles(STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
+    copy = _resolve_copy(identifier, db)
+    if not copy or not copy.book:
+        raise HTTPException(status_code=404, detail="Book copy not found")
+    book = copy.book
+    block_reason = None
+    if book.is_reference_only:
+        block_reason = "Reading-Room Only (Non-Issuable): Can only be read inside the library"
+    elif copy.availability_status != "available":
+        block_reason = f"Copy is currently '{copy.availability_status}'"
+    return {
+        "id": copy.id,
+        "accession_number": copy.accession_number,
+        "barcode": copy.barcode,
+        "book_id": book.id,
+        "title": book.title,
+        "isbn13": book.isbn13,
+        "call_number": book.call_number,
+        "rack_number": copy.rack_number,
+        "shelf_number": copy.shelf_number,
+        "availability_status": copy.availability_status,
+        "condition_status": copy.condition_status,
+        "is_reference_only": book.is_reference_only,
+        "issuable": block_reason is None,
+        "block_reason": block_reason,
+    }
+
+
 @router.get("/overdue")
 def list_overdue_loans(
     staff: User = Depends(require_roles(STAFF_ROLES)),

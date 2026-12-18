@@ -283,3 +283,30 @@ class InventoryVerificationItem(Base):
 
     verification: Mapped["InventoryVerification"] = relationship(back_populates="items")
     copy = relationship("BookCopy")
+
+
+class BookDonation(Base):
+    __tablename__ = "book_donations"
+
+    id: Mapped[int] = mapped_column(PKType, primary_key=True, autoincrement=True)
+    donation_number: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    donor_user_id: Mapped[int] = mapped_column(PKType, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    member_id: Mapped[int | None] = mapped_column(PKType, ForeignKey("members.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    author_names: Mapped[str | None] = mapped_column(String(255))
+    isbn: Mapped[str | None] = mapped_column(String(30))
+    publisher_name: Mapped[str | None] = mapped_column(String(200))
+    publication_year: Mapped[int | None] = mapped_column(Integer)
+    book_condition: Mapped[str] = mapped_column(Enum("new", "good", "fair", name="donation_cond_enum"), default="good", nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Enum("pending", "approved", "rejected", name="donation_status_enum"), default="pending", nullable=False)
+    reviewed_by: Mapped[int | None] = mapped_column(PKType, ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    review_notes: Mapped[str | None] = mapped_column(String(255))
+    created_book_id: Mapped[int | None] = mapped_column(PKType, ForeignKey("books.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    donor = relationship("User", foreign_keys=[donor_user_id])
+    member = relationship("Member")

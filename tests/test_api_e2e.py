@@ -430,3 +430,78 @@ def test_06_frontend_pages_waivers_lost_and_audit():
     assert audit.status_code == 200
     assert len(audit.json()) >= 3
 
+
+def test_07_non_issuable_reading_only_and_student_book_donations():
+    lib_tok = login_as("librarian", "Librarian@123")["access_token"]
+    stu_tok = login_as("student1", "Student@123")["access_token"]
+
+    # Create a Reading-Room Only (non-issuable) book
+    ref_book = client.post(
+        "/api/books",
+        headers=auth_headers(lib_tok),
+        json={
+            "isbn13": "9780000000999",
+            "title": "Rare Archival Encyclopedia",
+            "author_names": ["Editorial Board"],
+            "is_reference_only": True,
+            "material_type": "reference",
+            "initial_copies": 1,
+            "rack_number": "R-REF-09",
+            "shelf_number": "S-01",
+        },
+    )
+    assert ref_book.status_code == 201
+    bc = ref_book.json()["copies"][0]["barcode"]
+
+    # Copy lookup marks it non-issuable, and issue endpoint rejects checkout
+    cl = client.get(f"/api/circulation/copy-lookup/{bc}", headers=auth_headers(lib_tok))
+    assert cl.status_code == 200
+    assert cl.json()["is_reference_only"] is True
+    assert cl.json()["issuable"] is False
+
+    ml = client.get("/api/circulation/member-lookup/MEM-STU-0001", headers=auth_headers(lib_tok))
+    assert ml.status_code == 200 and "active_loans" in ml.json()
+
+    blocked_issue = client.post(
+        "/api/circulation/issue",
+        headers=auth_headers(lib_tok),
+        json={"member_identifier": "MEM-STU-0001", "copy_identifier": bc},
+    )
+    assert blocked_issue.status_code == 400
+    assert "Reference-only" in blocked_issue.json()["detail"]
+
+    # Toggle reference-only status
+    tog = client.put(f"/api/books/{ref_book.json()['id']}/reference-only?is_reference_only=false", headers=auth_headers(lib_tok))
+    assert tog.status_code == 200 and tog.json()["is_reference_only"] is False
+
+    # Student submits a book donation -> Librarian accepts & auto-accessions it
+    don = client.post(
+        "/api/donations",
+        headers=auth_headers(stu_tok),
+        json={
+            "title": "Python Crash Course",
+            "author_names": "Eric Matthes",
+            "isbn": "9781718502703",
+            "publisher_name": "No Starch Press",
+            "publication_year": 2023,
+            "book_condition": "good",
+            "quantity": 2,
+            "notes": "Clean copy for student library",
+        },
+    )
+    assert don.status_code == 201, don.text
+    don_id = don.json()["id"]
+
+    my_dons = client.get("/api/donations", headers=auth_headers(stu_tok))
+    assert my_dons.status_code == 200 and len(my_dons.json()) == 1
+
+    acc = client.post(
+        f"/api/donations/{don_id}/decision",
+        headers=auth_headers(lib_tok),
+        json={"approve": True, "rack_number": "R-DON-01", "shelf_number": "S-02"},
+    )
+    assert acc.status_code == 200, acc.text
+    assert acc.json()["status"] == "approved"
+    assert len(acc.json()["accessioned_copies"]) == 2
+
+
