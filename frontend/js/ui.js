@@ -198,6 +198,20 @@ const UI = {
     };
   },
 
+  async initAndroidDownloadButtons() {
+    const btns = document.querySelectorAll("[data-android-download-btn]");
+    if (!btns.length || typeof apiFetch !== "function") return;
+    try {
+      const info = await apiFetch("/api/app/android-info", { skipAuth: true });
+      const meta = `v${info.version}${info.size_label ? ` • ${info.size_label}` : ""}`;
+      btns.forEach((btn) => {
+        btn.href = apiAssetUrl(info.download_url || "/api/app/android-download");
+        const metaEl = btn.querySelector("[data-apk-meta]");
+        if (metaEl) metaEl.textContent = meta;
+      });
+    } catch {}
+  },
+
   async logout() {
     try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch {}
     AuthStore.clear();
@@ -207,6 +221,7 @@ const UI = {
 
 document.addEventListener("DOMContentLoaded", () => {
   UI.initTheme();
+  UI.initAndroidDownloadButtons();
   const sidebar = document.getElementById("sidebar");
   if (sidebar) {
     const backdrop = document.createElement("div");

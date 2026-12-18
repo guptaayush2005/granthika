@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -262,6 +262,55 @@ def health_check():
         "app": settings.APP_NAME,
         "database": db_status,
     }
+
+
+def _find_local_apk_path() -> Path | None:
+    candidates = [
+        PROJECT_ROOT / "android-app" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk",
+        FRONTEND_DIR / "assets" / "e-Granthakya.apk",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+@app.get("/api/app/android-info")
+def android_app_info():
+    local_apk = _find_local_apk_path()
+    size_label = settings.ANDROID_APK_SIZE_MB
+    if local_apk is not None:
+        size_mb = local_apk.stat().st_size / (1024 * 1024)
+        size_label = f"{size_mb:.1f} MB"
+    has_direct_local = local_apk is not None
+    has_remote_url = bool(settings.ANDROID_APK_DOWNLOAD_URL.strip())
+    return {
+        "app_name": "e-Granthakya",
+        "package_name": "com.egranthakya.app",
+        "version": settings.ANDROID_APK_VERSION,
+        "size_label": size_label,
+        "available": has_direct_local or has_remote_url,
+        "download_url": (
+            "/api/app/android-download"
+            if (has_direct_local or has_remote_url)
+            else "https://github.com/guptaayush2005/granthika/releases"
+        ),
+        "external_url": settings.ANDROID_APK_DOWNLOAD_URL.strip() or None,
+    }
+
+
+@app.get("/api/app/android-download")
+def android_app_download():
+    if settings.ANDROID_APK_DOWNLOAD_URL.strip():
+        return RedirectResponse(url=settings.ANDROID_APK_DOWNLOAD_URL.strip(), status_code=302)
+    local_apk = _find_local_apk_path()
+    if local_apk is not None:
+        return FileResponse(
+            path=str(local_apk),
+            media_type="application/vnd.android.package-archive",
+            filename=f"e-Granthakya-v{settings.ANDROID_APK_VERSION}.apk",
+        )
+    return RedirectResponse(url="https://github.com/guptaayush2005/granthika/releases", status_code=302)
 
 
 # Serve uploads safely

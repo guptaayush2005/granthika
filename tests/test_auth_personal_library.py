@@ -515,3 +515,21 @@ def test_clean_reset_database_preserves_superadmin():
     assert c.get("/api/opac/search").json()["count"] == 0
     assert len(c.get("/api/admin/users", headers={"Authorization": f"Bearer {adm_tok}"}).json()) == 1
     assert c.post("/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}).status_code == 200
+
+
+def test_android_apk_download_endpoints_and_ui_buttons():
+    c = make_client()
+    info = c.get("/api/app/android-info")
+    assert info.status_code == 200
+    data = info.json()
+    assert data["app_name"] == "e-Granthakya"
+    assert data["package_name"] == "com.egranthakya.app"
+    assert data["version"] == "1.0.0"
+
+    dl = c.get("/api/app/android-download", follow_redirects=False)
+    assert dl.status_code in (200, 302)
+
+    for page in ("/login.html", "/index.html", "/opac.html"):
+        html = c.get(page)
+        assert html.status_code == 200
+        assert "data-android-download-btn" in html.text
