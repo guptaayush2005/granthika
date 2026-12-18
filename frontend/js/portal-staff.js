@@ -2320,14 +2320,34 @@ async function renderSettingsModule() {
       </div>
 
       ${staffState.user?.role_code === "super_admin" ? `
-        <div class="card" style="border:1px solid var(--danger);background:var(--danger-bg);">
-          <div class="card-header"><span class="card-title" style="color:var(--danger);"><i class="fa-solid fa-broom"></i> Clean Reset Database (Super Admin Only)</span></div>
-          <p style="font-size:0.86rem;margin-bottom:12px;">Remove all students, faculty, members, books, issues, fines, and sample records while preserving Super Admin login and institutional configuration.</p>
-          <button class="btn btn-danger" onclick="triggerCleanReset()"><i class="fa-solid fa-trash-can"></i> Clear All Operational &amp; Demo Data</button>
+        <div class="grid-2">
+          <div class="card" style="border:1px solid var(--gold-500);">
+            <div class="card-header"><span class="card-title"><i class="fa-solid fa-database"></i> Populate Fresh Real Library Data</span></div>
+            <p style="font-size:0.86rem;margin-bottom:12px;">Populate 22 genuine Open Library textbooks (with covers &amp; ISBNs), journals, open-access e-books, multi-branch members, and all 7 portal demo accounts.</p>
+            <button class="btn btn-primary" onclick="triggerSeedFresh()"><i class="fa-solid fa-wand-magic-sparkles"></i> Load Fresh Real Data</button>
+          </div>
+          <div class="card" style="border:1px solid var(--danger);background:var(--danger-bg);">
+            <div class="card-header"><span class="card-title" style="color:var(--danger);"><i class="fa-solid fa-broom"></i> Clean Reset Database (Super Admin Only)</span></div>
+            <p style="font-size:0.86rem;margin-bottom:12px;">Remove all students, faculty, members, books, issues, fines, and sample records while preserving Super Admin login and institutional configuration.</p>
+            <button class="btn btn-danger" onclick="triggerCleanReset()"><i class="fa-solid fa-trash-can"></i> Clear All Operational &amp; Demo Data</button>
+          </div>
         </div>
       ` : ""}
     `;
   } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function triggerSeedFresh() {
+  const txt = window.prompt("Type SEED_REAL_DATA to populate fresh Open Library books, journals, e-books, and demo accounts:");
+  if (txt !== "SEED_REAL_DATA") return;
+  try {
+    const res = await apiFetch("/api/admin/system/seed-fresh", {
+      method: "POST",
+      body: JSON.stringify({ confirm: "SEED_REAL_DATA" }),
+    });
+    UI.toast(res.message, "success");
+    switchStaffTab("dashboard");
+  } catch (e) { UI.toast(e.message, "error"); }
 }
 
 async function triggerCleanReset() {

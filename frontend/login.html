@@ -39,19 +39,19 @@
           The Intelligent Library Management Ecosystem — Unified OPAC, Circulation, Procurement &amp; Digital Repository.
         </p>
 
-        <div style="width:100%;max-width:320px;background:rgba(255,255,255,0.06);border:1px solid rgba(201,162,39,0.25);border-radius:12px;padding:14px;text-align:left;">
+        <div style="width:100%;max-width:320px;background:rgba(255,255,255,0.06);border:1px solid rgba(201,162,39,0.25);border-radius:12px;padding:12px;text-align:left;">
           <div style="font-size:0.74rem;font-weight:700;color:var(--gold-400);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.05em;">
-            <i class="fa-solid fa-shield-halved"></i> Gateway Security &amp; Access
+            <i class="fa-solid fa-key"></i> Quick Demo Accounts
           </div>
-          <ul style="font-size:0.8rem;color:#e2e8f0;display:grid;gap:7px;padding-left:16px;margin-bottom:10px;">
-            <li>Self-registration requires Name, Roll No, Branch &amp; Year</li>
-            <li>Email OTP &amp; Google OAuth 2.0 Verification</li>
-            <li>24-Hour initial ID validity; Admin activates lifetime/timeline</li>
-          </ul>
-          <button type="button" class="btn btn-outline btn-sm" style="width:100%;justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.24);" onclick="fillDemo('superadmin','Admin@123')">
-            <span><i class="fa-solid fa-user-shield"></i> <strong>Super Admin</strong> (superadmin)</span>
-            <span class="badge badge-gold">Admin</span>
-          </button>
+          <div style="display:grid;gap:6px;">
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('superadmin','Admin@123')"><span><strong>Super Admin</strong> (superadmin)</span><span class="badge badge-gold">Admin</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('libadmin','LibAdmin@123')"><span><strong>Library Admin</strong> (libadmin)</span><span class="badge badge-info">Admin</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('librarian','Librarian@123')"><span><strong>Librarian</strong> (librarian)</span><span class="badge badge-info">Desk</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('assistant','Assist@123')"><span><strong>Assistant</strong> (assistant)</span><span class="badge badge-neutral">Desk</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('faculty1','Faculty@123')"><span><strong>Faculty</strong> (faculty1)</span><span class="badge badge-success">Portal</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('student1','Student@123')"><span><strong>Student</strong> (student1)</span><span class="badge badge-success">Portal</span></button>
+            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('guest1','Guest@123')"><span><strong>Guest</strong> (guest1)</span><span class="badge badge-neutral">OPAC</span></button>
+          </div>
         </div>
       </div>
 

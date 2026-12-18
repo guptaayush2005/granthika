@@ -22,7 +22,7 @@ from app.schemas.auth import AdminActivateUserRequest, AdminCreateUserRequest, C
 from app.schemas.operations import SettingUpdateRequest
 from app.services.audit_service import log_audit
 from app.services.notification_service import create_notification
-from app.services.seed_service import clean_reset_database
+from app.services.seed_service import clean_reset_database, seed_fresh_real_library_data
 from app.utils.deps import ADMIN_ROLES, get_current_user, require_roles
 from app.utils.security import hash_password
 
@@ -388,4 +388,28 @@ def system_clean_reset(
     return {
         "message": "Database cleaned cleanly. Only Super Admin & system configuration remain.",
         "deleted": counts,
+    }
+
+
+@router.post("/system/seed-fresh")
+def system_seed_fresh(
+    payload: CleanResetRequest,
+    request: Request,
+    admin: User = Depends(require_roles(("super_admin",))),
+    db: Session = Depends(get_db),
+):
+    if payload.confirm.strip() != "SEED_REAL_DATA":
+        raise HTTPException(status_code=400, detail="Confirmation text must match SEED_REAL_DATA")
+    summary = seed_fresh_real_library_data(db, reset_first=True)
+    log_audit(
+        db,
+        action="SYSTEM_SEED_FRESH",
+        module="admin",
+        details=summary,
+        request=request,
+    )
+    db.commit()
+    return {
+        "message": "Fresh real Open Library catalog, journals, digital resources, and portal accounts populated!",
+        "summary": summary,
     }
