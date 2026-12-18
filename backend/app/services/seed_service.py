@@ -23,10 +23,13 @@ from app.models.catalog import (
     Publisher,
     Subject,
 )
-from app.models.circulation import BookIssue, Fine, Reservation
+from app.models.circulation import BookIssue, BookReturn, Fine, FinePayment, Renewal, Reservation
 from app.models.operations import (
+    BarcodeRecord,
+    BookDonation,
     DigitalResource,
     InventoryVerification,
+    InventoryVerificationItem,
     Invoice,
     Journal,
     JournalIssue,
@@ -36,6 +39,7 @@ from app.models.operations import (
     PurchaseRequest,
     Supplier,
 )
+from app.models.personal import OtpVerification, ReadingHistory, SavedBook, UserProfile
 from app.utils.security import hash_password
 
 
@@ -327,3 +331,79 @@ def ensure_seed_data(db: Session) -> None:
         db.add(LibrarySetting(setting_key=key, setting_value=val, setting_group=grp, value_type=vtype, description=desc))
 
     db.commit()
+
+
+def clean_reset_database(db: Session, keep_user_id: int | None = None) -> dict:
+    """
+    Remove all operational & demo data (books, copies, members, students, faculty,
+    circulation, fines, acquisitions, serials, digital resources, donations,
+    notifications, audit logs, and non-super-admin accounts), preserving only
+    system RBAC roles/permissions, library setup, categories, and Super Admin login.
+    """
+    from app.models.core import AuditLog
+
+    if keep_user_id is None:
+        sa_role = db.query(Role).filter(Role.code == "super_admin").first()
+        if sa_role:
+            sa_user = db.query(User).filter(User.role_id == sa_role.id).order_by(User.id.asc()).first()
+            if sa_user:
+                keep_user_id = sa_user.id
+
+    deleted_counts = {}
+    for model_cls in [
+        InventoryVerificationItem,
+        InventoryVerification,
+        BookDonation,
+        FinePayment,
+        Fine,
+        Renewal,
+        BookReturn,
+        BookIssue,
+        Reservation,
+        PurchaseOrderItem,
+        Invoice,
+        PurchaseOrder,
+        PurchaseRequest,
+        Supplier,
+        JournalIssue,
+        Journal,
+        BarcodeRecord,
+        ReadingHistory,
+        SavedBook,
+        OtpVerification,
+        Notification,
+        AuditLog,
+        BookCopy,
+        BookAuthor,
+        Book,
+        Author,
+        Publisher,
+        Category,
+        Subject,
+        Classification,
+        DigitalResource,
+        Member,
+    ]:
+        deleted_counts[model_cls.__tablename__] = db.query(model_cls).delete(synchronize_session=False)
+
+    if keep_user_id is not None:
+        deleted_counts["user_profiles"] = (
+            db.query(UserProfile).filter(UserProfile.user_id != keep_user_id).delete(synchronize_session=False)
+        )
+        deleted_counts["users"] = (
+            db.query(User).filter(User.id != keep_user_id).delete(synchronize_session=False)
+        )
+        # Ensure preserved Super Admin remains permanently active & verified
+        sa = db.get(User, keep_user_id)
+        if sa:
+            sa.is_active = True
+            sa.is_approved = True
+            sa.is_verified = True
+            sa.is_permanent_active = True
+            sa.access_expires_at = None
+    else:
+        deleted_counts["user_profiles"] = db.query(UserProfile).delete(synchronize_session=False)
+        deleted_counts["users"] = db.query(User).delete(synchronize_session=False)
+
+    db.commit()
+    return deleted_counts

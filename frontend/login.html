@@ -39,19 +39,19 @@
           The Intelligent Library Management Ecosystem — Unified OPAC, Circulation, Procurement &amp; Digital Repository.
         </p>
 
-        <div style="width:100%;max-width:320px;background:rgba(255,255,255,0.06);border:1px solid rgba(201,162,39,0.25);border-radius:12px;padding:12px;text-align:left;">
+        <div style="width:100%;max-width:320px;background:rgba(255,255,255,0.06);border:1px solid rgba(201,162,39,0.25);border-radius:12px;padding:14px;text-align:left;">
           <div style="font-size:0.74rem;font-weight:700;color:var(--gold-400);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.05em;">
-            <i class="fa-solid fa-key"></i> Quick Demo Accounts
+            <i class="fa-solid fa-shield-halved"></i> Gateway Security &amp; Access
           </div>
-          <div style="display:grid;gap:6px;">
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('superadmin','Admin@123')"><span><strong>Super Admin</strong> (superadmin)</span><span class="badge badge-gold">Admin</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('librarian','Librarian@123')"><span><strong>Librarian</strong> (librarian)</span><span class="badge badge-info">Desk</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('faculty1','Faculty@123')"><span><strong>Faculty</strong> (faculty1)</span><span class="badge badge-success">Portal</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('student1','Student@123')"><span><strong>Student</strong> (student1)</span><span class="badge badge-success">Portal</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('libadmin','LibAdmin@123')"><span><strong>Library Admin</strong> (libadmin)</span><span class="badge badge-info">Admin</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('assistant','Assist@123')"><span><strong>Assistant</strong> (assistant)</span><span class="badge badge-neutral">Desk</span></button>
-            <button type="button" class="btn btn-outline btn-sm" style="justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.2);" onclick="fillDemo('guest1','Guest@123')"><span><strong>Guest</strong> (guest1)</span><span class="badge badge-neutral">OPAC</span></button>
-          </div>
+          <ul style="font-size:0.8rem;color:#e2e8f0;display:grid;gap:7px;padding-left:16px;margin-bottom:10px;">
+            <li>Self-registration requires Name, Roll No, Branch &amp; Year</li>
+            <li>Email OTP &amp; Google OAuth 2.0 Verification</li>
+            <li>24-Hour initial ID validity; Admin activates lifetime/timeline</li>
+          </ul>
+          <button type="button" class="btn btn-outline btn-sm" style="width:100%;justify-content:space-between;color:#fff;border-color:rgba(255,255,255,0.24);" onclick="fillDemo('superadmin','Admin@123')">
+            <span><i class="fa-solid fa-user-shield"></i> <strong>Super Admin</strong> (superadmin)</span>
+            <span class="badge badge-gold">Admin</span>
+          </button>
         </div>
       </div>
 
@@ -104,26 +104,41 @@
         <!-- REGISTRATION -->
         <form id="registerForm" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
           <div class="form-grid">
-            <div class="form-group"><label>Full Name *</label><input id="regName" class="form-control" placeholder="Aarav Sharma" minlength="2" required></div>
-            <div class="form-group"><label>Email Address *</label><input id="regEmail" type="email" class="form-control" placeholder="aarav@example.com" required></div>
+            <div class="form-group"><label>Full Name *</label><input id="regName" class="form-control" placeholder="Ayush Gupta" minlength="2" required></div>
+            <div class="form-group"><label>Roll No / Enrollment No *</label><input id="regEnroll" class="form-control" placeholder="e.g. 2024CSE1042" minlength="2" required></div>
+            <div class="form-group">
+              <label>Branch *</label>
+              <input id="regBranch" list="branchOptions" class="form-control" placeholder="e.g. CSE, ECE, IT, ME" minlength="2" required>
+              <datalist id="branchOptions">
+                <option value="CSE"><option value="ECE"><option value="EEE"><option value="IT">
+                <option value="ME"><option value="CE"><option value="AI & ML"><option value="BCA">
+                <option value="MCA"><option value="BBA"><option value="MBA"><option value="B.Sc">
+              </datalist>
+            </div>
+            <div class="form-group">
+              <label>Year *</label>
+              <select id="regYear" class="form-control" required>
+                <option value="">Select Year...</option>
+                <option value="1st Year">1st Year</option>
+                <option value="2nd Year">2nd Year</option>
+                <option value="3rd Year">3rd Year</option>
+                <option value="4th Year">4th Year</option>
+                <option value="PG / Research">PG / Research</option>
+                <option value="Faculty / Staff">Faculty / Staff</option>
+              </select>
+            </div>
+            <div class="form-group"><label>Email Address *</label><input id="regEmail" type="email" class="form-control" placeholder="name@gmail.com" required></div>
             <div class="form-group"><label>Mobile Number (Optional)</label><input id="regPhone" class="form-control" placeholder="+91 98XXXXXXXX"></div>
-            <div class="form-group"><label>Account Role</label>
-              <select id="regRole" class="form-control">
+            <div class="form-group"><label>Account Role *</label>
+              <select id="regRole" class="form-control" required>
                 <option value="student">Student</option>
                 <option value="faculty">Faculty</option>
                 <option value="guest">Guest User</option>
               </select>
             </div>
             <div class="form-group"><label>Password (min 6 chars) *</label><input id="regPass" type="password" class="form-control" minlength="6" autocomplete="new-password" required></div>
-            <div class="form-group"><label>Confirm Password *</label><input id="regConfirmPass" type="password" class="form-control" minlength="6" autocomplete="new-password" required></div>
+            <div class="form-group" style="grid-column:1/-1;"><label>Confirm Password *</label><input id="regConfirmPass" type="password" class="form-control" minlength="6" autocomplete="new-password" required></div>
           </div>
-          <details style="font-size:0.78rem;color:var(--text-secondary);">
-            <summary style="cursor:pointer;font-weight:600;">Optional Institutional Details</summary>
-            <div class="form-grid" style="margin-top:8px;">
-              <div class="form-group"><label>Enrollment / Employee ID</label><input id="regEnroll" class="form-control"></div>
-              <div class="form-group"><label>Course / Department</label><input id="regCourse" class="form-control"></div>
-            </div>
-          </details>
           <button type="submit" id="registerSubmitBtn" class="btn btn-primary btn-lg">
             <i class="fa-solid fa-user-plus"></i> Register &amp; Send Email OTP
           </button>
@@ -356,8 +371,17 @@
 
     document.getElementById("registerForm").onsubmit = async (e) => {
       e.preventDefault();
+      const fullName = document.getElementById("regName").value.trim();
+      const rollNo = document.getElementById("regEnroll").value.trim();
+      const branchName = document.getElementById("regBranch").value.trim();
+      const year = document.getElementById("regYear").value.trim();
       const pass = document.getElementById("regPass").value;
       const confirm = document.getElementById("regConfirmPass").value;
+      if (!fullName || !rollNo || !branchName || !year) {
+        setAuthAlert("Full Name, Roll No, Branch, and Year are all mandatory.", "error");
+        UI.toast("Please fill Name, Roll No, Branch & Year", "error");
+        return;
+      }
       if (pass !== confirm) {
         setAuthAlert("Password and Confirm Password do not match.", "error");
         UI.toast("Passwords do not match", "error");
@@ -372,12 +396,14 @@
           method: "POST",
           skipAuth: true,
           body: JSON.stringify({
-            full_name: document.getElementById("regName").value.trim(),
+            full_name: fullName,
             email,
             phone: document.getElementById("regPhone").value.trim() || null,
             role_code: document.getElementById("regRole").value,
-            enrollment_number: document.getElementById("regEnroll").value.trim() || null,
-            course: document.getElementById("regCourse").value.trim() || null,
+            enrollment_number: rollNo,
+            branch_name: branchName,
+            academic_year: year,
+            course: branchName,
             password: pass,
             confirm_password: confirm,
             send_otp: true,

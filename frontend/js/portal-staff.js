@@ -2119,11 +2119,12 @@ async function renderUsersAdminModule() {
       </div>
       <div class="card" style="margin-bottom:18px;">
         <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Username</th><th>Full Name</th><th>Email</th><th>Role</th><th>Approval</th><th>Access Validity</th><th>Active</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Username</th><th>Full Name</th><th>Roll No / Branch / Year</th><th>Email</th><th>Role</th><th>Approval</th><th>Access Validity</th><th>Active</th><th>Actions</th></tr></thead>
           <tbody>${users.map((u) => `
             <tr>
               <td><strong>${UI.escape(u.username)}</strong></td>
               <td>${UI.escape(u.full_name)}</td>
+              <td><small>${UI.escape(u.roll_number || "-")}<br>${UI.escape(u.branch_name || "-")} &bull; ${UI.escape(u.academic_year || "-")}</small></td>
               <td>${UI.escape(u.email)}</td>
               <td><span class="badge badge-info">${UI.escape(u.role_name)}</span></td>
               <td>${u.is_approved ? '<span class="badge badge-success">Approved</span>' : '<span class="badge badge-warning">Pending</span>'}</td>
@@ -2303,7 +2304,7 @@ async function renderSettingsModule() {
     const settings = await apiFetch("/api/admin/settings");
     root.innerHTML = `
       <div class="section-header"><div><h1>Library Settings &amp; Policies</h1><p>Configure fine rules, security policies, and SMTP parameters</p></div></div>
-      <div class="card">
+      <div class="card" style="margin-bottom:18px;">
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>Key</th><th>Group</th><th>Description</th><th>Value</th><th>Save</th></tr></thead>
           <tbody>${settings.map((s) => `
@@ -2317,8 +2318,29 @@ async function renderSettingsModule() {
           `).join("")}</tbody>
         </table></div>
       </div>
+
+      ${staffState.user?.role_code === "super_admin" ? `
+        <div class="card" style="border:1px solid var(--danger);background:var(--danger-bg);">
+          <div class="card-header"><span class="card-title" style="color:var(--danger);"><i class="fa-solid fa-broom"></i> Clean Reset Database (Super Admin Only)</span></div>
+          <p style="font-size:0.86rem;margin-bottom:12px;">Remove all students, faculty, members, books, issues, fines, and sample records while preserving Super Admin login and institutional configuration.</p>
+          <button class="btn btn-danger" onclick="triggerCleanReset()"><i class="fa-solid fa-trash-can"></i> Clear All Operational &amp; Demo Data</button>
+        </div>
+      ` : ""}
     `;
   } catch (e) { root.innerHTML = UI.emptyHtml(e.message, "fa-triangle-exclamation"); }
+}
+
+async function triggerCleanReset() {
+  const txt = window.prompt("Type CLEAR_ALL_DATA to permanently delete all books, students, faculty, members, and circulation records (Super Admin account will remain):");
+  if (txt !== "CLEAR_ALL_DATA") return;
+  try {
+    const res = await apiFetch("/api/admin/system/clean-reset", {
+      method: "POST",
+      body: JSON.stringify({ confirm: "CLEAR_ALL_DATA" }),
+    });
+    UI.toast(res.message, "success");
+    switchStaffTab("dashboard");
+  } catch (e) { UI.toast(e.message, "error"); }
 }
 
 async function saveSetting(key) {

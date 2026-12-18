@@ -173,11 +173,34 @@ def _ensure_user_profile_and_member(
     user: User,
     role_code: str,
     enrollment_number: Optional[str] = None,
+    branch_name: Optional[str] = None,
+    academic_year: Optional[str] = None,
     course: Optional[str] = None,
     department_id: Optional[int] = None,
 ) -> None:
-    if not db.query(UserProfile).filter(UserProfile.user_id == user.id).first():
-        db.add(UserProfile(user_id=user.id, preferred_language="English", reading_goal_books=12))
+    resolved_branch = (branch_name or course or "").strip() or None
+    resolved_roll = (enrollment_number or "").strip() or None
+    resolved_year = (academic_year or "").strip() or None
+
+    prof = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
+    if not prof:
+        db.add(
+            UserProfile(
+                user_id=user.id,
+                roll_number=resolved_roll,
+                branch_name=resolved_branch,
+                academic_year=resolved_year,
+                preferred_language="English",
+                reading_goal_books=12,
+            )
+        )
+    else:
+        if resolved_roll and not prof.roll_number:
+            prof.roll_number = resolved_roll
+        if resolved_branch and not prof.branch_name:
+            prof.branch_name = resolved_branch
+        if resolved_year and not prof.academic_year:
+            prof.academic_year = resolved_year
 
     if not db.query(Member).filter(Member.user_id == user.id).first():
         cat_code = "FACULTY" if role_code == "faculty" else ("GUEST" if role_code == "guest" else "UG_STUDENT")
@@ -196,8 +219,9 @@ def _ensure_user_profile_and_member(
                 department_id=department_id,
                 category_id=mcat.id,
                 full_name=user.full_name,
-                enrollment_number=enrollment_number,
-                course=course,
+                enrollment_number=resolved_roll,
+                course=resolved_branch,
+                designation=resolved_year,
                 email=user.email,
                 phone=user.phone,
                 barcode=generate_code("MBR"),
@@ -436,6 +460,8 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         user=user,
         role_code=role.code,
         enrollment_number=payload.enrollment_number,
+        branch_name=payload.branch_name,
+        academic_year=payload.academic_year,
         course=payload.course,
         department_id=payload.department_id,
     )

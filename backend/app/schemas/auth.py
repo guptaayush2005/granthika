@@ -17,15 +17,28 @@ class RegisterRequest(BaseModel):
     phone: Optional[str] = Field(None, max_length=30)
     role_code: str = Field(default="student", pattern=r"^(student|faculty|guest)$")
     department_id: Optional[int] = None
-    enrollment_number: Optional[str] = Field(None, max_length=60)
+    enrollment_number: Optional[str] = Field(None, max_length=80)
+    branch_name: Optional[str] = Field(None, max_length=120)
+    academic_year: Optional[str] = Field(None, max_length=60)
     course: Optional[str] = Field(None, max_length=120)
     send_otp: bool = False
 
     @model_validator(mode="after")
-    def check_passwords_match(self):
+    def check_passwords_and_academic_fields(self):
         if self.confirm_password is not None and self.password != self.confirm_password:
             raise ValueError("Password and confirm password do not match")
+        if self.send_otp:
+            if not (self.enrollment_number and self.enrollment_number.strip()):
+                raise ValueError("Roll No / Enrollment No is required")
+            if not ((self.branch_name and self.branch_name.strip()) or (self.course and self.course.strip())):
+                raise ValueError("Branch is required")
+            if not (self.academic_year and self.academic_year.strip()):
+                raise ValueError("Year is required")
         return self
+
+
+class CleanResetRequest(BaseModel):
+    confirm: str = Field(..., min_length=1)
 
 
 class OtpVerifyRequest(BaseModel):

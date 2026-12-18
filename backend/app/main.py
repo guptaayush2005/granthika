@@ -102,6 +102,9 @@ def _sync_mysql_auth_and_personal_tables() -> None:
             CREATE TABLE IF NOT EXISTS user_profiles (
                 id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 user_id {fk_type} NOT NULL UNIQUE,
+                roll_number VARCHAR(80),
+                branch_name VARCHAR(120),
+                academic_year VARCHAR(60),
                 bio TEXT,
                 preferred_language VARCHAR(40) NOT NULL DEFAULT 'English',
                 interests VARCHAR(255),
@@ -113,6 +116,21 @@ def _sync_mysql_auth_and_personal_tables() -> None:
                 CONSTRAINT fk_up_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             ) ENGINE=InnoDB
         """))
+
+        for col_name, alter_sql in [
+            ("roll_number", "ALTER TABLE user_profiles ADD COLUMN roll_number VARCHAR(80) NULL"),
+            ("branch_name", "ALTER TABLE user_profiles ADD COLUMN branch_name VARCHAR(120) NULL"),
+            ("academic_year", "ALTER TABLE user_profiles ADD COLUMN academic_year VARCHAR(60) NULL"),
+        ]:
+            has_col = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_profiles' AND COLUMN_NAME = :c"
+                ),
+                {"c": col_name},
+            ).scalar()
+            if not has_col:
+                conn.execute(text(alter_sql))
 
         conn.execute(text(f"""
             CREATE TABLE IF NOT EXISTS otp_verifications (

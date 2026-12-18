@@ -17,10 +17,12 @@ from app.models.core import (
     User,
 )
 from app.models.membership import Member
-from app.schemas.auth import AdminActivateUserRequest, AdminCreateUserRequest
+from app.models.personal import UserProfile
+from app.schemas.auth import AdminActivateUserRequest, AdminCreateUserRequest, CleanResetRequest
 from app.schemas.operations import SettingUpdateRequest
 from app.services.audit_service import log_audit
 from app.services.notification_service import create_notification
+from app.services.seed_service import clean_reset_database
 from app.utils.deps import ADMIN_ROLES, get_current_user, require_roles
 from app.utils.security import hash_password
 
@@ -35,7 +37,11 @@ def list_users(
     user: User = Depends(require_roles(ADMIN_ROLES)),
     db: Session = Depends(get_db),
 ):
-    query = db.query(User).options(joinedload(User.role))
+    query = db.query(User).options(
+        joinedload(User.role),
+        joinedload(User.personal_profile),
+        joinedload(User.member_profile),
+    )
     if q:
         like = f"%{q.strip()}%"
         query = query.filter(or_(User.username.ilike(like), User.full_name.ilike(like), User.email.ilike(like)))
@@ -52,6 +58,9 @@ def list_users(
             "email": u.email,
             "full_name": u.full_name,
             "phone": u.phone,
+            "roll_number": (u.personal_profile.roll_number if u.personal_profile else None) or (u.member_profile.enrollment_number if u.member_profile else None),
+            "branch_name": (u.personal_profile.branch_name if u.personal_profile else None) or (u.member_profile.course if u.member_profile else None),
+            "academic_year": (u.personal_profile.academic_year if u.personal_profile else None) or (u.member_profile.designation if u.member_profile else None),
             "role_code": u.role.code if u.role else None,
             "role_name": u.role.name if u.role else None,
             "department_id": u.department_id,
@@ -355,3 +364,28 @@ def update_setting(
     db.commit()
     db.refresh(setting)
     return setting
+
+
+@router.post("/system/clean-reset")
+def system_clean_reset(
+    payload: CleanResetRequest,
+    request: Request,
+    admin: User = Depends(require_roles(("super_admin",))),
+    db: Session = Depends(get_db),
+):
+    if payload.confirm.strip() != "CLEAR_ALL_DATA":
+        raise HTTPException(status_code=400, detail="Confirmation text must match CLEAR_ALL_DATA")
+    counts = clean_reset_database(db, keep_user_id=admin.id)
+    log_audit(
+        db,
+        action="SYSTEM_CLEAN_RESET",
+        module="admin",
+        user=admin,
+        details=counts,
+        request=request,
+    )
+    db.commit()
+    return {
+        "message": "Database cleaned cleanly. Only Super Admin & system configuration remain.",
+        "deleted": counts,
+    }

@@ -342,7 +342,10 @@ async function renderMyProfileModule() {
           <div class="card-header"><span class="card-title"><i class="fa-solid fa-user-check"></i> Account Details</span><span class="badge ${p.is_verified ? "badge-success" : "badge-warning"}">${p.is_verified ? "Verified" : "Unverified"}</span></div>
           <form id="myProfileForm" style="display:grid;gap:10px;">
             <div class="form-grid">
-              <div class="form-group"><label>Full Name</label><input id="mpFullName" class="form-control" value="${UI.escape(p.full_name)}" required></div>
+              <div class="form-group"><label>Full Name *</label><input id="mpFullName" class="form-control" value="${UI.escape(p.full_name)}" required></div>
+              <div class="form-group"><label>Roll No / Enrollment No *</label><input id="mpRoll" class="form-control" value="${UI.escape(p.roll_number || "")}" required></div>
+              <div class="form-group"><label>Branch *</label><input id="mpBranch" class="form-control" value="${UI.escape(p.branch_name || "")}" required></div>
+              <div class="form-group"><label>Year *</label><input id="mpYear" class="form-control" value="${UI.escape(p.academic_year || "")}" required></div>
               <div class="form-group"><label>Email Address</label><input class="form-control" value="${UI.escape(p.email)}" disabled></div>
               <div class="form-group"><label>Mobile Number</label><input id="mpPhone" class="form-control" value="${UI.escape(p.phone || "")}"></div>
               <div class="form-group"><label>Preferred Language</label><input id="mpLang" class="form-control" value="${UI.escape(p.preferred_language || "English")}"></div>
@@ -357,6 +360,8 @@ async function renderMyProfileModule() {
           <div style="display:grid;gap:10px;font-size:0.88rem;">
             <div><strong>Username:</strong> ${UI.escape(p.username)}</div>
             <div><strong>Member Code:</strong> ${UI.escape(p.member_code || "Pending")}</div>
+            <div><strong>Roll No:</strong> ${UI.escape(p.roll_number || "-")}</div>
+            <div><strong>Branch / Year:</strong> ${UI.escape(p.branch_name || "-")} &bull; ${UI.escape(p.academic_year || "-")}</div>
             <div><strong>Role:</strong> ${UI.escape(p.role_name)}</div>
             <div><strong>Sign-In Provider:</strong> <span class="badge badge-info">${UI.escape(p.auth_provider)}</span></div>
             <div><strong>Annual Reading Goal:</strong> ${p.reading_goal_books} books/year</div>
@@ -371,6 +376,9 @@ async function renderMyProfileModule() {
           method: "PUT",
           body: JSON.stringify({
             full_name: document.getElementById("mpFullName").value.trim(),
+            roll_number: document.getElementById("mpRoll").value.trim(),
+            branch_name: document.getElementById("mpBranch").value.trim(),
+            academic_year: document.getElementById("mpYear").value.trim(),
             phone: document.getElementById("mpPhone").value.trim(),
             preferred_language: document.getElementById("mpLang").value.trim(),
             interests: document.getElementById("mpInterests").value.trim(),

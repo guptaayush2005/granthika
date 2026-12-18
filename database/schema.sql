@@ -783,6 +783,9 @@ CREATE TABLE IF NOT EXISTS book_donations (
 CREATE TABLE IF NOT EXISTS user_profiles (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    roll_number VARCHAR(80),
+    branch_name VARCHAR(120),
+    academic_year VARCHAR(60),
     bio TEXT,
     preferred_language VARCHAR(40) NOT NULL DEFAULT 'English',
     interests VARCHAR(255),

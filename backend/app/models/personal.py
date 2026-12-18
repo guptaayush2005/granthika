@@ -15,6 +15,9 @@ class UserProfile(Base):
     user_id: Mapped[int] = mapped_column(
         PKType, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
     )
+    roll_number: Mapped[str | None] = mapped_column(String(80))
+    branch_name: Mapped[str | None] = mapped_column(String(120))
+    academic_year: Mapped[str | None] = mapped_column(String(60))
     bio: Mapped[str | None] = mapped_column(Text)
     preferred_language: Mapped[str] = mapped_column(String(40), default="English", nullable=False)
     interests: Mapped[str | None] = mapped_column(String(255))

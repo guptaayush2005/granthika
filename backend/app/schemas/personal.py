@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, model_validator
 class PersonalProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=150)
     phone: Optional[str] = Field(None, max_length=30)
+    roll_number: Optional[str] = Field(None, max_length=80)
+    branch_name: Optional[str] = Field(None, max_length=120)
+    academic_year: Optional[str] = Field(None, max_length=60)
     bio: Optional[str] = Field(None, max_length=1000)
     preferred_language: Optional[str] = Field(None, min_length=2, max_length=40)
     interests: Optional[str] = Field(None, max_length=255)

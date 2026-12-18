@@ -68,12 +68,28 @@ def make_client() -> TestClient:
 def test_registration_validation_duplicate_and_otp_lifecycle():
     c = make_client()
 
+    # Missing mandatory Roll No / Branch / Year rejected (422)
+    missing_fields = c.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Missing Academic",
+            "email": "missing@example.com",
+            "password": "Password@123",
+            "confirm_password": "Password@123",
+            "send_otp": True,
+        },
+    )
+    assert missing_fields.status_code == 422
+
     # Password mismatch rejected
     bad = c.post(
         "/api/auth/register",
         json={
             "full_name": "Mismatch User",
             "email": "mismatch@example.com",
+            "enrollment_number": "2026CSE001",
+            "branch_name": "CSE",
+            "academic_year": "1st Year",
             "password": "Password@123",
             "confirm_password": "Password@999",
             "send_otp": True,
@@ -81,13 +97,16 @@ def test_registration_validation_duplicate_and_otp_lifecycle():
     )
     assert bad.status_code == 422
 
-    # Valid OTP registration
+    # Valid OTP registration with mandatory Name, Roll No, Branch, Year
     reg = c.post(
         "/api/auth/register",
         json={
             "full_name": "Ananya Verma",
             "email": "ananya.verma@example.com",
             "phone": "+919876543210",
+            "enrollment_number": "2024CSE1099",
+            "branch_name": "CSE",
+            "academic_year": "3rd Year",
             "password": "Password@123",
             "confirm_password": "Password@123",
             "role_code": "student",
@@ -108,6 +127,9 @@ def test_registration_validation_duplicate_and_otp_lifecycle():
         json={
             "full_name": "Another Name",
             "email": "ananya.verma@example.com",
+            "enrollment_number": "2024CSE1099",
+            "branch_name": "CSE",
+            "academic_year": "3rd Year",
             "password": "Password@123",
             "confirm_password": "Password@123",
             "send_otp": True,
@@ -157,6 +179,13 @@ def test_registration_validation_duplicate_and_otp_lifecycle():
     assert ok.json()["access_token"]
     assert ok.json()["user"]["is_verified"] is True
 
+    # Mandatory academic fields visible in personal profile
+    prof_res = c.get("/api/personal/profile", headers={"Authorization": f"Bearer {ok.json()['access_token']}"})
+    assert prof_res.status_code == 200
+    assert prof_res.json()["roll_number"] == "2024CSE1099"
+    assert prof_res.json()["branch_name"] == "CSE"
+    assert prof_res.json()["academic_year"] == "3rd Year"
+
     # Now login works with email + password
     logged = c.post(
         "/api/auth/login",
@@ -172,6 +201,9 @@ def test_otp_expiry_and_attempt_limits():
         json={
             "full_name": "OTP Limit User",
             "email": "otplimit@example.com",
+            "enrollment_number": "2024ECE001",
+            "branch_name": "ECE",
+            "academic_year": "2nd Year",
             "password": "Password@123",
             "confirm_password": "Password@123",
             "send_otp": True,
@@ -396,6 +428,9 @@ def test_24h_trial_expiry_and_admin_timeline_activation():
         json={
             "full_name": "Trial Reader",
             "email": em,
+            "enrollment_number": "2025IT055",
+            "branch_name": "IT",
+            "academic_year": "1st Year",
             "password": "Password@123",
             "confirm_password": "Password@123",
             "send_otp": True,
@@ -449,3 +484,34 @@ def test_24h_trial_expiry_and_admin_timeline_activation():
     assert act_perm.json()["is_permanent_active"] is True
     assert act_perm.json()["access_expires_at"] is None
     assert c.post("/api/auth/login", json={"username_or_email": em, "password": "Password@123"}).status_code == 200
+
+
+def test_clean_reset_database_preserves_superadmin():
+    c = make_client()
+    adm_tok = c.post("/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}).json()["access_token"]
+    stu_tok = c.post("/api/auth/login", json={"username_or_email": "student1", "password": "Student@123"}).json()["access_token"]
+
+    # Non-super-admin rejected
+    assert c.post(
+        "/api/admin/system/clean-reset",
+        headers={"Authorization": f"Bearer {stu_tok}"},
+        json={"confirm": "CLEAR_ALL_DATA"},
+    ).status_code == 403
+
+    # Wrong confirmation rejected
+    assert c.post(
+        "/api/admin/system/clean-reset",
+        headers={"Authorization": f"Bearer {adm_tok}"},
+        json={"confirm": "NOPE"},
+    ).status_code == 400
+
+    # Super Admin wipes all books, members, and non-admin users cleanly
+    res = c.post(
+        "/api/admin/system/clean-reset",
+        headers={"Authorization": f"Bearer {adm_tok}"},
+        json={"confirm": "CLEAR_ALL_DATA"},
+    )
+    assert res.status_code == 200, res.text
+    assert c.get("/api/opac/search").json()["count"] == 0
+    assert len(c.get("/api/admin/users", headers={"Authorization": f"Bearer {adm_tok}"}).json()) == 1
+    assert c.post("/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}).status_code == 200

@@ -64,6 +64,9 @@ def get_my_profile(current_user: User = Depends(get_current_user), db: Session =
         "auth_provider": getattr(current_user, "auth_provider", "local"),
         "is_verified": current_user.is_verified,
         "member_code": member.member_code if member else None,
+        "roll_number": prof.roll_number or (member.enrollment_number if member else None),
+        "branch_name": prof.branch_name or (member.course if member else None),
+        "academic_year": prof.academic_year or (member.designation if member else None),
         "bio": prof.bio,
         "preferred_language": prof.preferred_language,
         "interests": prof.interests,
@@ -92,6 +95,21 @@ def update_my_profile(
         member = db.query(Member).filter(Member.user_id == current_user.id).first()
         if member:
             member.phone = current_user.phone
+    if payload.roll_number is not None:
+        prof.roll_number = payload.roll_number.strip() or None
+        member = db.query(Member).filter(Member.user_id == current_user.id).first()
+        if member:
+            member.enrollment_number = prof.roll_number
+    if payload.branch_name is not None:
+        prof.branch_name = payload.branch_name.strip() or None
+        member = db.query(Member).filter(Member.user_id == current_user.id).first()
+        if member:
+            member.course = prof.branch_name
+    if payload.academic_year is not None:
+        prof.academic_year = payload.academic_year.strip() or None
+        member = db.query(Member).filter(Member.user_id == current_user.id).first()
+        if member:
+            member.designation = prof.academic_year
     if payload.bio is not None:
         prof.bio = payload.bio.strip() or None
     if payload.preferred_language is not None:
