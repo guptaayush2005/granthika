@@ -44,9 +44,9 @@ def _sync_mysql_auth_and_personal_tables() -> None:
             return
         fk_type = "BIGINT UNSIGNED" if "unsigned" in str(users_col).lower() else "BIGINT"
 
-        # Add new OAuth metadata columns on existing users table non-destructively
+        # Add new OAuth metadata columns on existing users table non-destructively (TiDB Cloud safe)
         for col_name, alter_sql in [
-            ("google_sub", "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255) NULL UNIQUE"),
+            ("google_sub", "ALTER TABLE users ADD COLUMN google_sub VARCHAR(255) NULL"),
             ("auth_provider", "ALTER TABLE users ADD COLUMN auth_provider VARCHAR(30) NOT NULL DEFAULT 'local'"),
         ]:
             has_col = conn.execute(
@@ -58,6 +58,15 @@ def _sync_mysql_auth_and_personal_tables() -> None:
             ).scalar()
             if not has_col:
                 conn.execute(text(alter_sql))
+
+        has_idx = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'google_sub' AND NON_UNIQUE = 0"
+            )
+        ).scalar()
+        if not has_idx:
+            conn.execute(text("CREATE UNIQUE INDEX uq_users_google_sub ON users (google_sub)"))
 
         conn.execute(text(f"""
             CREATE TABLE IF NOT EXISTS book_donations (
