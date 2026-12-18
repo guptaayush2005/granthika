@@ -73,10 +73,10 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     COOKIE_SAMESITE: str = "lax"
 
-    # Android App Distribution (Free GitHub Releases URL or local fallback)
+    # Android App Distribution (Free GitHub apk-releases CDN URL or local fallback)
     ANDROID_APK_VERSION: str = "1.0.0"
     ANDROID_APK_SIZE_MB: str = "8.0 MB"
-    ANDROID_APK_DOWNLOAD_URL: str = ""
+    ANDROID_APK_DOWNLOAD_URL: str = "https://github.com/guptaayush2005/granthika/raw/apk-releases/e-Granthakya-v1.0.0.apk"
 
     @property
     def sqlalchemy_database_url(self) -> str:

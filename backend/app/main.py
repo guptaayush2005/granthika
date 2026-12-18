@@ -1,3 +1,4 @@
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
@@ -268,9 +269,10 @@ def _find_local_apk_path() -> Path | None:
     candidates = [
         PROJECT_ROOT / "android-app" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk",
         FRONTEND_DIR / "assets" / "e-Granthakya.apk",
+        Path(tempfile.gettempdir()) / f"e-Granthakya-v{settings.ANDROID_APK_VERSION}.apk",
     ]
     for p in candidates:
-        if p.is_file():
+        if p.is_file() and p.stat().st_size > 100_000:
             return p
     return None
 
@@ -290,27 +292,42 @@ def android_app_info():
         "version": settings.ANDROID_APK_VERSION,
         "size_label": size_label,
         "available": has_direct_local or has_remote_url,
-        "download_url": (
-            "/api/app/android-download"
-            if (has_direct_local or has_remote_url)
-            else "https://github.com/guptaayush2005/granthika/releases"
-        ),
+        "download_url": "/api/app/android-download",
         "external_url": settings.ANDROID_APK_DOWNLOAD_URL.strip() or None,
     }
 
 
 @app.get("/api/app/android-download")
-def android_app_download():
-    if settings.ANDROID_APK_DOWNLOAD_URL.strip():
-        return RedirectResponse(url=settings.ANDROID_APK_DOWNLOAD_URL.strip(), status_code=302)
+async def android_app_download():
+    import httpx
+
+    filename = f"e-Granthakya-v{settings.ANDROID_APK_VERSION}.apk"
     local_apk = _find_local_apk_path()
     if local_apk is not None:
         return FileResponse(
             path=str(local_apk),
             media_type="application/vnd.android.package-archive",
-            filename=f"e-Granthakya-v{settings.ANDROID_APK_VERSION}.apk",
+            filename=filename,
         )
-    return RedirectResponse(url="https://github.com/guptaayush2005/granthika/releases", status_code=302)
+
+    remote_url = settings.ANDROID_APK_DOWNLOAD_URL.strip()
+    if remote_url:
+        tmp_apk = Path(tempfile.gettempdir()) / filename
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client_http:
+                r = await client_http.get(remote_url)
+                if r.status_code == 200 and len(r.content) > 100_000:
+                    tmp_apk.write_bytes(r.content)
+                    return FileResponse(
+                        path=str(tmp_apk),
+                        media_type="application/vnd.android.package-archive",
+                        filename=filename,
+                    )
+        except Exception:
+            pass
+        return RedirectResponse(url=remote_url, status_code=302)
+
+    return JSONResponse(status_code=404, content={"detail": "Android APK is not available yet."})
 
 
 # Serve uploads safely
