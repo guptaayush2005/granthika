@@ -365,6 +365,12 @@ def test_personal_library_user_data_isolation():
     assert rh.status_code == 201
     rh_id = rh.json()["id"]
 
+    # Verify /api/personal/dashboard & /api/personal/my-books work cleanly
+    dash = c_a.get("/api/personal/dashboard", headers=h_a)
+    assert dash.status_code == 200 and dash.json()["stats"]["saved_books"] >= 1
+    my_b = c_a.get("/api/personal/my-books", headers=h_a)
+    assert my_b.status_code == 200 and len(my_b.json()["saved"]) >= 1
+
     # Login as different student user ("student1")
     c_b = make_client()
     tok_b = c_b.post(

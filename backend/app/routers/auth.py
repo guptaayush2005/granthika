@@ -468,7 +468,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
             if not user.is_approved
             else "Your library portal account is active. You may now browse and reserve books."
         ),
-        notification_type="general",
+        notification_type="system",
     )
     log_audit(
         db,
@@ -516,7 +516,7 @@ def verify_otp(payload: OtpVerifyRequest, request: Request, response: Response, 
             user_id=user.id,
             title="Email Verified & Account Activated",
             message="Your email has been verified. Welcome to your personal GRANTHIKA digital library!",
-            notification_type="general",
+            notification_type="system",
         )
         log_audit(
             db,

@@ -121,7 +121,7 @@ def get_personal_dashboard(current_user: User = Depends(get_current_user), db: S
     if member:
         issues = (
             db.query(BookIssue)
-            .options(joinedload(BookIssue.book_copy).joinedload(BookCopy.book))
+            .options(joinedload(BookIssue.copy), joinedload(BookIssue.book))
             .filter(BookIssue.member_id == member.id)
             .order_by(BookIssue.issue_date.desc())
             .all()
@@ -131,8 +131,8 @@ def get_personal_dashboard(current_user: User = Depends(get_current_user), db: S
                 {
                     "issue_id": iss.id,
                     "issue_number": iss.issue_number,
-                    "book_id": iss.book_copy.book_id if iss.book_copy else None,
-                    "book_title": iss.book_copy.book.title if iss.book_copy and iss.book_copy.book else "Library Volume",
+                    "book_id": iss.book_id,
+                    "book_title": iss.book.title if iss.book else "Library Volume",
                     "issue_date": iss.issue_date,
                     "due_date": iss.due_date,
                     "return_date": iss.return_date,
@@ -200,7 +200,7 @@ def get_my_books(current_user: User = Depends(get_current_user), db: Session = D
     if member:
         issues = (
             db.query(BookIssue)
-            .options(joinedload(BookIssue.book_copy).joinedload(BookCopy.book))
+            .options(joinedload(BookIssue.copy), joinedload(BookIssue.book))
             .filter(BookIssue.member_id == member.id)
             .order_by(BookIssue.issue_date.desc())
             .all()
@@ -210,9 +210,9 @@ def get_my_books(current_user: User = Depends(get_current_user), db: Session = D
                 {
                     "issue_id": iss.id,
                     "issue_number": iss.issue_number,
-                    "book_id": iss.book_copy.book_id if iss.book_copy else None,
-                    "book_title": iss.book_copy.book.title if iss.book_copy and iss.book_copy.book else "Volume",
-                    "accession_number": iss.book_copy.accession_number if iss.book_copy else "-",
+                    "book_id": iss.book_id,
+                    "book_title": iss.book.title if iss.book else "Volume",
+                    "accession_number": iss.copy.accession_number if iss.copy else "-",
                     "issue_date": iss.issue_date,
                     "due_date": iss.due_date,
                     "status": iss.status,

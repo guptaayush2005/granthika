@@ -133,7 +133,7 @@ class User(Base):
 
     role: Mapped["Role"] = relationship(back_populates="users")
     member_profile: Mapped["Member | None"] = relationship("Member", back_populates="user", uselist=False)
-    personal_profile: Mapped["UserProfile | None"] = relationship("UserProfile", back_populates="user", uselist=False)
+    personal_profile: Mapped["UserProfile | None"] = relationship("UserProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")
 
 
 class AuditLog(Base):
