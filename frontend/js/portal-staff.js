@@ -36,12 +36,19 @@ function getStaffNav(roleCode) {
 
 document.addEventListener("DOMContentLoaded", async () => {
   const token = AuthStore.getAccessToken();
-  if (!token) { window.location.href = appUrl("login.html"); return; }
+  const refresh = AuthStore.getRefreshToken();
+  if (!token && !refresh) { window.location.href = appUrl("login.html"); return; }
   try {
     staffState.user = await apiFetch("/api/auth/me");
     AuthStore.updateUser(staffState.user);
-  } catch {
+  } catch (err) {
+    if (_handlingTermination) return;
     AuthStore.clear();
+    const msg = String((err && err.message) || "");
+    if (msg.toLowerCase().includes("terminated by the administrator")) {
+      handleSessionTerminated(msg);
+      return;
+    }
     window.location.href = appUrl("login.html");
     return;
   }
@@ -76,6 +83,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   UI.loadNotifications();
+  UI.startSessionMonitor(7000);
   try { staffState.metadata = await apiFetch("/api/catalog/metadata", { skipAuth: true }); } catch {}
   switchStaffTab("dashboard");
 });
@@ -2119,7 +2127,7 @@ async function renderUsersAdminModule() {
       </div>
       <div class="card" style="margin-bottom:18px;">
         <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Username</th><th>Full Name</th><th>Roll No / Branch / Year</th><th>Email</th><th>Role</th><th>Approval</th><th>Access Validity</th><th>Active</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Username</th><th>Full Name</th><th>Roll No / Branch / Year</th><th>Email</th><th>Role</th><th>Approval</th><th>Access Validity</th><th>Sessions</th><th>Active</th><th>Actions</th></tr></thead>
           <tbody>${users.map((u) => `
             <tr>
               <td><strong>${UI.escape(u.username)}</strong></td>
@@ -2129,9 +2137,11 @@ async function renderUsersAdminModule() {
               <td><span class="badge badge-info">${UI.escape(u.role_name)}</span></td>
               <td>${u.is_approved ? '<span class="badge badge-success">Approved</span>' : '<span class="badge badge-warning">Pending</span>'}</td>
               <td>${renderUserValidityBadge(u)}</td>
+              <td>${u.active_sessions_count > 0 ? `<span class="badge badge-success"><i class="fa-solid fa-signal"></i> ${u.active_sessions_count} active</span>` : '<span class="badge badge-neutral">Offline</span>'}</td>
               <td>${u.is_active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-danger">Disabled</span>'}</td>
               <td style="display:flex;gap:5px;flex-wrap:wrap;">
                 <button class="btn btn-sm btn-primary" onclick="openActivateTimelineModal(${u.id}, '${UI.escape(u.full_name)}')"><i class="fa-solid fa-bolt"></i> ${u.is_permanent_active ? "Timeline" : "Activate"}</button>
+                <button class="btn btn-sm btn-danger" onclick="terminateUserSession(${u.id}, '${escJs(u.full_name)}')" title="Force terminate all active sessions immediately"><i class="fa-solid fa-power-off"></i> Terminate Session</button>
                 ${!u.is_approved ? `<button class="btn btn-sm btn-success" onclick="approveUser(${u.id})">Approve</button>` : ""}
                 <button class="btn btn-sm btn-outline" onclick="toggleUserActive(${u.id})">${u.is_active ? "Disable" : "Enable"}</button>
               </td>
@@ -2268,6 +2278,19 @@ async function toggleUserActive(id) {
     UI.toast("User status updated", "success");
     renderUsersAdminModule();
   } catch (e) { UI.toast(e.message, "error"); }
+}
+
+async function terminateUserSession(id, fullName) {
+  if (!confirm(`Force terminate all active sessions for ${fullName}? They will be logged out immediately.`)) {
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/admin/users/${id}/terminate-session`, { method: "POST" });
+    UI.toast(res.message || "Session terminated immediately", "success");
+    renderUsersAdminModule();
+  } catch (e) {
+    UI.toast(e.message, "error");
+  }
 }
 
 async function renderAuditModule() {

@@ -38,15 +38,35 @@ def create_access_token(data: Dict[str, Any], expires_minutes: Optional[int] = N
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=expires_minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES
     )
+    to_encode.setdefault("jti", secrets.token_hex(12))
     to_encode.update({"exp": expire, "type": "access"})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
-def create_refresh_token(data: Dict[str, Any]) -> str:
+def create_refresh_token(data: Dict[str, Any], expires_days: Optional[int] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    expire = datetime.now(timezone.utc) + timedelta(days=expires_days or settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    to_encode.setdefault("jti", secrets.token_hex(12))
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def generate_session_id() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_token(token: str) -> str:
+    return hmac.new(
+        settings.JWT_SECRET_KEY.encode("utf-8"),
+        (token or "").encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_token_hash(token: str, expected_hash: str) -> bool:
+    if not token or not expected_hash:
+        return False
+    return hmac.compare_digest(hash_token(token), expected_hash)
 
 
 def decode_token(token: str) -> Dict[str, Any]:

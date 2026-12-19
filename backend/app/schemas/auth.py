@@ -76,6 +76,10 @@ class GoogleExchangeRequest(BaseModel):
     code: str = Field(..., min_length=10, max_length=1000)
 
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: Optional[str] = Field(None, min_length=10, max_length=2000)
+
+
 class ProfileUpdateRequest(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=150)
     phone: Optional[str] = Field(None, max_length=30)
@@ -133,4 +137,5 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     csrf_token: Optional[str] = None
+    session_id: Optional[str] = None
     user: UserSummary

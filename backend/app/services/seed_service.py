@@ -40,7 +40,7 @@ from app.models.operations import (
     PurchaseRequest,
     Supplier,
 )
-from app.models.personal import OtpVerification, ReadingHistory, SavedBook, UserProfile
+from app.models.personal import OtpVerification, ReadingHistory, SavedBook, UserProfile, UserSession
 from app.utils.security import hash_password
 
 
@@ -117,6 +117,7 @@ def clean_reset_database(
         deleted_counts[model_cls.__tablename__] = db.query(model_cls).delete(synchronize_session=False)
 
     if keep_superadmin and keep_user_id is not None:
+        db.query(UserSession).filter(UserSession.user_id != keep_user_id).delete(synchronize_session=False)
         deleted_counts["user_profiles"] = (
             db.query(UserProfile).filter(UserProfile.user_id != keep_user_id).delete(synchronize_session=False)
         )
@@ -131,6 +132,7 @@ def clean_reset_database(
             sa.is_permanent_active = True
             sa.access_expires_at = None
     else:
+        db.query(UserSession).delete(synchronize_session=False)
         deleted_counts["user_profiles"] = db.query(UserProfile).delete(synchronize_session=False)
         deleted_counts["users"] = db.query(User).delete(synchronize_session=False)
 

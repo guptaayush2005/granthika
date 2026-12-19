@@ -7,9 +7,55 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.models.core import Role, RolePermission, User
+from app.models.personal import UserSession
 from app.utils.security import decode_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+SESSION_TERMINATED_MESSAGE = "Your session has been terminated by the administrator. Please login again."
+
+
+def validate_active_session(db: Session, session_id: Optional[str], user_id: int) -> UserSession:
+    if not session_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session identifier missing. Please login again.",
+            headers={"X-Session-Status": "invalid"},
+        )
+    sess = (
+        db.query(UserSession)
+        .filter(UserSession.session_id == session_id, UserSession.user_id == user_id)
+        .first()
+    )
+    if not sess:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session is no longer valid. Please login again.",
+            headers={"X-Session-Status": "invalid"},
+        )
+    if sess.is_revoked:
+        if sess.revoked_reason == "admin_terminated":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=SESSION_TERMINATED_MESSAGE,
+                headers={"X-Session-Status": "terminated"},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session has ended. Please login again.",
+            headers={"X-Session-Status": "revoked"},
+        )
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    exp = sess.expires_at
+    if exp.tzinfo is not None:
+        exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+    if exp <= now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session has expired. Please login again.",
+            headers={"X-Session-Status": "expired"},
+        )
+    return sess
 
 
 def _extract_auth_token_and_enforce_csrf(
@@ -50,6 +96,10 @@ def get_current_user(
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+
+    session = validate_active_session(db, payload.get("sid"), int(user_id))
+    request.state.session_id = session.session_id
+    request.state.session = session
 
     user = (
         db.query(User)

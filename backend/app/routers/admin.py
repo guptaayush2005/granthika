@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -17,7 +17,7 @@ from app.models.core import (
     User,
 )
 from app.models.membership import Member
-from app.models.personal import UserProfile
+from app.models.personal import UserProfile, UserSession
 from app.schemas.auth import AdminActivateUserRequest, AdminCreateUserRequest, CleanResetRequest
 from app.schemas.operations import SettingUpdateRequest
 from app.services.audit_service import log_audit
@@ -50,6 +50,14 @@ def list_users(
     if is_approved is not None:
         query = query.filter(User.is_approved == is_approved)
 
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    session_counts = dict(
+        db.query(UserSession.user_id, func.count(UserSession.id))
+        .filter(UserSession.is_revoked.is_(False), UserSession.expires_at > now)
+        .group_by(UserSession.user_id)
+        .all()
+    )
+
     rows = query.order_by(User.created_at.desc()).all()
     return [
         {
@@ -70,6 +78,7 @@ def list_users(
             "is_verified": u.is_verified,
             "is_permanent_active": getattr(u, "is_permanent_active", True),
             "access_expires_at": getattr(u, "access_expires_at", None),
+            "active_sessions_count": int(session_counts.get(u.id, 0)),
             "last_login_at": u.last_login_at,
             "created_at": u.created_at,
         }
@@ -218,6 +227,94 @@ def activate_user_with_timeline(
         "is_permanent_active": target.is_permanent_active,
         "access_expires_at": target.access_expires_at,
         "message": f"Account activated: {timeline_label}",
+    }
+
+
+@router.get("/users/{user_id}/sessions")
+def list_user_sessions(
+    user_id: int,
+    admin: User = Depends(require_roles(ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    sessions = (
+        db.query(UserSession)
+        .filter(UserSession.user_id == user_id, UserSession.is_revoked.is_(False), UserSession.expires_at > now)
+        .order_by(UserSession.last_seen_at.desc())
+        .all()
+    )
+    return {
+        "user_id": user_id,
+        "username": target.username,
+        "active_count": len(sessions),
+        "sessions": [
+            {
+                "session_id": s.session_id,
+                "user_agent": s.user_agent,
+                "ip_address": s.ip_address,
+                "last_seen_at": s.last_seen_at,
+                "expires_at": s.expires_at,
+                "created_at": s.created_at,
+            }
+            for s in sessions
+        ],
+    }
+
+
+@router.post("/users/{user_id}/terminate-session")
+def terminate_user_sessions(
+    user_id: int,
+    request: Request,
+    admin: User = Depends(require_roles(ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    target = (
+        db.query(User)
+        .options(joinedload(User.role))
+        .filter(User.id == user_id)
+        .first()
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.role and target.role.code == "super_admin" and admin.role.code != "super_admin":
+        raise HTTPException(status_code=403, detail="Only Super Admin can terminate a Super Admin session")
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    active_sessions = (
+        db.query(UserSession)
+        .filter(UserSession.user_id == user_id, UserSession.is_revoked.is_(False))
+        .all()
+    )
+    for sess in active_sessions:
+        sess.is_revoked = True
+        sess.revoked_reason = "admin_terminated"
+        sess.revoked_by = admin.id
+        sess.revoked_at = now
+
+    revoked_count = len(active_sessions)
+    log_audit(
+        db,
+        action="SESSION_TERMINATED_BY_ADMIN",
+        module="admin",
+        user=admin,
+        entity_type="user",
+        entity_id=user_id,
+        details={"target_username": target.username, "revoked_sessions": revoked_count},
+        request=request,
+    )
+    db.commit()
+    return {
+        "id": target.id,
+        "username": target.username,
+        "revoked_sessions": revoked_count,
+        "message": (
+            f"Terminated {revoked_count} active session(s) for {target.full_name}."
+            if revoked_count > 0
+            else f"No active sessions found for {target.full_name}. Any existing tokens remain invalid."
+        ),
     }
 
 

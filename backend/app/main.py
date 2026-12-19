@@ -190,6 +190,27 @@ def _sync_mysql_auth_and_personal_tables() -> None:
             ) ENGINE=InnoDB
         """))
 
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id {fk_type} NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                session_id VARCHAR(64) NOT NULL UNIQUE,
+                user_id {fk_type} NOT NULL,
+                refresh_token_hash VARCHAR(128) NOT NULL,
+                user_agent VARCHAR(255) NULL,
+                ip_address VARCHAR(64) NULL,
+                is_revoked BOOLEAN NOT NULL DEFAULT FALSE,
+                revoked_reason VARCHAR(60) NULL,
+                revoked_by {fk_type} NULL,
+                revoked_at DATETIME NULL,
+                last_seen_at DATETIME NULL,
+                expires_at DATETIME NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_us_user_revoked (user_id, is_revoked),
+                CONSTRAINT fk_us_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                CONSTRAINT fk_us_revoked_by FOREIGN KEY (revoked_by) REFERENCES users(id) ON DELETE SET NULL
+            ) ENGINE=InnoDB
+        """))
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

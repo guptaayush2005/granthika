@@ -212,7 +212,47 @@ const UI = {
     } catch {}
   },
 
+  _sessionTimer: null,
+  _sessionListenersBound: false,
+
+  async checkSessionAlive() {
+    if (!AuthStore.getAccessToken() && !AuthStore.getRefreshToken()) return;
+    try {
+      await apiFetch("/api/auth/session-status");
+    } catch (err) {
+      const msg = String((err && err.message) || "");
+      if (msg.toLowerCase().includes("terminated by the administrator")) {
+        handleSessionTerminated(msg);
+      }
+    }
+  },
+
+  startSessionMonitor(intervalMs = 7000) {
+    this.stopSessionMonitor();
+    this._sessionTimer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        this.checkSessionAlive();
+      }
+    }, intervalMs);
+    if (!this._sessionListenersBound) {
+      this._sessionListenersBound = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") this.checkSessionAlive();
+      });
+      window.addEventListener("focus", () => this.checkSessionAlive());
+      window.addEventListener("granthakya:resume", () => this.checkSessionAlive());
+    }
+  },
+
+  stopSessionMonitor() {
+    if (this._sessionTimer) {
+      clearInterval(this._sessionTimer);
+      this._sessionTimer = null;
+    }
+  },
+
   async logout() {
+    this.stopSessionMonitor();
     try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch {}
     AuthStore.clear();
     window.location.href = appUrl("login.html");

@@ -49,6 +49,7 @@ from app.models.personal import (
     ReadingHistory,
     SavedBook,
     UserProfile,
+    UserSession,
 )
 
 __all__ = [
@@ -95,4 +96,5 @@ __all__ = [
     "OtpVerification",
     "ReadingHistory",
     "SavedBook",
+    "UserSession",
 ]

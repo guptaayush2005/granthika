@@ -307,7 +307,13 @@
       const params = new URLSearchParams(window.location.search);
       const oauthErr = params.get("oauth_error");
       const oauthCode = params.get("oauth_code");
-      if (oauthErr) {
+      const reason = params.get("reason");
+      let savedTermMsg = "";
+      try { savedTermMsg = sessionStorage.getItem("eg_session_message") || ""; sessionStorage.removeItem("eg_session_message"); } catch {}
+      if (reason === "terminated" || savedTermMsg) {
+        setAuthAlert(savedTermMsg || SESSION_TERMINATED_MESSAGE, "error");
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (oauthErr) {
         setAuthAlert(`Google Sign-In failed: ${oauthErr}`, "error");
         window.history.replaceState({}, "", window.location.pathname);
       } else if (oauthCode) {
@@ -325,6 +331,20 @@
           return;
         } catch (err) {
           setAuthAlert(err.message, "error");
+        }
+      } else if (AuthStore.getAccessToken() || AuthStore.getRefreshToken()) {
+        // Persistent Login: auto-verify / auto-refresh and go straight to dashboard
+        try {
+          const me = await apiFetch("/api/auth/me");
+          AuthStore.updateUser(me);
+          window.location.href = AuthStore.portalPathForRole(me.role_code);
+          return;
+        } catch (err) {
+          const msg = String((err && err.message) || "");
+          if (msg.toLowerCase().includes("terminated by the administrator")) {
+            setAuthAlert(msg, "error");
+          }
+          AuthStore.clear();
         }
       }
 

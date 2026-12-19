@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = "dev-only-change-in-production-e-granthalaya-secret-key-2026"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 365
     PASSWORD_RESET_EXPIRE_MINUTES: int = 30
 
     CORS_ORIGINS: str = "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5500,http://localhost:5500"

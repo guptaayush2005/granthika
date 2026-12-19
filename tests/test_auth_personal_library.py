@@ -486,6 +486,138 @@ def test_24h_trial_expiry_and_admin_timeline_activation():
     assert c.post("/api/auth/login", json={"username_or_email": em, "password": "Password@123"}).status_code == 200
 
 
+def test_persistent_login_token_rotation_and_admin_force_termination():
+    from app.database import SessionLocal
+    from app.models.personal import UserSession
+    from app.utils.deps import SESSION_TERMINATED_MESSAGE
+    from app.utils.security import create_access_token
+
+    # 1. First-time login creates persistent server-side session
+    c_u1 = make_client()
+    login1 = c_u1.post("/api/auth/login", json={"username_or_email": "student1", "password": "Student@123"})
+    assert login1.status_code == 200, login1.text
+    d1 = login1.json()
+    u1_id = d1["user"]["id"]
+    u1_access = d1["access_token"]
+    u1_refresh = d1["refresh_token"]
+    u1_sid = d1["session_id"]
+    assert u1_sid
+
+    # Verify persistent session works across "app reopen" (fresh client with saved tokens)
+    c_reopen = make_client()
+    st_ok = c_reopen.get("/api/auth/session-status", headers={"Authorization": f"Bearer {u1_access}"})
+    assert st_ok.status_code == 200 and st_ok.json()["valid"] is True
+
+    # 2. Second user logs in (must NOT be affected by user 1 termination)
+    c_u2 = make_client()
+    login2 = c_u2.post("/api/auth/login", json={"username_or_email": "faculty1", "password": "Faculty@123"})
+    assert login2.status_code == 200, login2.text
+    d2 = login2.json()
+    u2_access = d2["access_token"]
+    u2_refresh = d2["refresh_token"]
+
+    # 3. Simulate expired access token -> automatic refresh with Refresh Token Rotation
+    expired_access = create_access_token(
+        {"sub": str(u1_id), "username": "student1", "role": "student", "sid": u1_sid},
+        expires_minutes=-5,
+    )
+    assert c_reopen.get("/api/auth/me", headers={"Authorization": f"Bearer {expired_access}"}).status_code == 401
+
+    rot = c_reopen.post("/api/auth/refresh", json={"refresh_token": u1_refresh})
+    assert rot.status_code == 200, rot.text
+    rot_data = rot.json()
+    new_u1_access = rot_data["access_token"]
+    new_u1_refresh = rot_data["refresh_token"]
+    assert new_u1_access != u1_access
+    assert new_u1_refresh != u1_refresh
+    assert rot_data["session_id"] == u1_sid
+    assert c_reopen.get("/api/auth/me", headers={"Authorization": f"Bearer {new_u1_access}"}).status_code == 200
+
+    # 4. Non-admin cannot terminate another user's session (403)
+    assert c_u2.post(
+        f"/api/admin/users/{u1_id}/terminate-session",
+        headers={"Authorization": f"Bearer {u2_access}"},
+    ).status_code == 403
+
+    # 5. Admin sees active session count & force-terminates user 1's session
+    c_adm = make_client()
+    adm_tok = c_adm.post(
+        "/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}
+    ).json()["access_token"]
+    adm_h = {"Authorization": f"Bearer {adm_tok}"}
+
+    users_list = c_adm.get("/api/admin/users", headers=adm_h).json()
+    u1_row = next(u for u in users_list if u["id"] == u1_id)
+    assert u1_row["active_sessions_count"] >= 1
+
+    term = c_adm.post(f"/api/admin/users/{u1_id}/terminate-session", headers=adm_h)
+    assert term.status_code == 200, term.text
+    assert term.json()["revoked_sessions"] >= 1
+
+    # 6. Terminated user immediately gets 401 + exact termination message on protected APIs & heartbeat
+    me_after = c_reopen.get("/api/auth/me", headers={"Authorization": f"Bearer {new_u1_access}"})
+    assert me_after.status_code == 401
+    assert me_after.headers.get("X-Session-Status") == "terminated"
+    assert me_after.json()["detail"] == SESSION_TERMINATED_MESSAGE
+
+    hb_after = c_reopen.get("/api/auth/session-status", headers={"Authorization": f"Bearer {new_u1_access}"})
+    assert hb_after.status_code == 401
+    assert hb_after.headers.get("X-Session-Status") == "terminated"
+    assert hb_after.json()["detail"] == SESSION_TERMINATED_MESSAGE
+
+    # 7. Terminated user CANNOT reuse old or rotated refresh tokens (401 + terminated)
+    ref_after = c_reopen.post("/api/auth/refresh", json={"refresh_token": new_u1_refresh})
+    assert ref_after.status_code == 401
+    assert ref_after.headers.get("X-Session-Status") == "terminated"
+    assert ref_after.json()["detail"] == SESSION_TERMINATED_MESSAGE
+
+    # Also verify old refresh token fails
+    ref_old = c_reopen.post("/api/auth/refresh", json={"refresh_token": u1_refresh})
+    assert ref_old.status_code == 401
+
+    # Verify DB flag is revoked server-side
+    db = SessionLocal()
+    try:
+        sess_row = db.query(UserSession).filter(UserSession.session_id == u1_sid).first()
+        assert sess_row is not None
+        assert sess_row.is_revoked is True
+        assert sess_row.revoked_reason == "admin_terminated"
+    finally:
+        db.close()
+
+    # 8. Second user's session is COMPLETELY unaffected
+    assert c_u2.get("/api/auth/me", headers={"Authorization": f"Bearer {u2_access}"}).status_code == 200
+    assert c_u2.get("/api/auth/session-status", headers={"Authorization": f"Bearer {u2_access}"}).status_code == 200
+
+    # 9. Terminated user CAN log in again normally
+    relogin = c_u1.post("/api/auth/login", json={"username_or_email": "student1", "password": "Student@123"})
+    assert relogin.status_code == 200
+    re_tok = relogin.json()["access_token"]
+    re_ref = relogin.json()["refresh_token"]
+    assert c_u1.get("/api/auth/me", headers={"Authorization": f"Bearer {re_tok}"}).status_code == 200
+
+    # 10. Refresh token reuse detection invalidates session
+    r_ok = c_u1.post("/api/auth/refresh", json={"refresh_token": re_ref})
+    assert r_ok.status_code == 200
+    re_tok2 = r_ok.json()["access_token"]
+    # Replaying old re_ref must invalidate session
+    r_replay = c_u1.post("/api/auth/refresh", json={"refresh_token": re_ref})
+    assert r_replay.status_code == 401
+    assert c_u1.get("/api/auth/me", headers={"Authorization": f"Bearer {re_tok2}"}).status_code == 401
+
+    # 11. Manual user logout revokes only that user's server-side session
+    c_u2.post("/api/auth/logout", headers={"Authorization": f"Bearer {u2_access}"})
+    assert c_u2.get("/api/auth/me", headers={"Authorization": f"Bearer {u2_access}"}).status_code == 401
+    assert c_u2.post("/api/auth/refresh", json={"refresh_token": u2_refresh}).status_code == 401
+    # Admin's session stays alive
+    assert c_adm.get("/api/auth/me", headers=adm_h).status_code == 200
+
+    # 12. Verify UI contains Terminate Session button & exact message
+    assert "Terminate Session" in c_adm.get("/js/portal-staff.js").text
+    assert SESSION_TERMINATED_MESSAGE in c_adm.get("/js/api.js").text
+    assert "startSessionMonitor" in c_adm.get("/js/ui.js").text
+
+
 def test_clean_reset_database_preserves_superadmin():
     c = make_client()
     adm_tok = c.post("/api/auth/login", json={"username_or_email": "superadmin", "password": "Admin@123"}).json()["access_token"]

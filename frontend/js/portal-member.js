@@ -22,8 +22,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   try {
     memberState.user = await apiFetch("/api/auth/me");
     AuthStore.updateUser(memberState.user);
-  } catch {
+  } catch (err) {
+    if (_handlingTermination) return;
     AuthStore.clear();
+    const msg = String((err && err.message) || "");
+    if (msg.toLowerCase().includes("terminated by the administrator")) {
+      handleSessionTerminated(msg);
+      return;
+    }
     window.location.href = appUrl("login.html");
     return;
   }
@@ -58,6 +64,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   UI.loadNotifications();
+  UI.startSessionMonitor(7000);
   switchMemberTab("dashboard");
 });
 

@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -84,6 +85,47 @@ class MainActivity : ComponentActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var isConnectedState = mutableStateOf(true)
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
+    private lateinit var secureSessionStore: SecureSessionStore
+
+    private inner class GranthakyaAuthBridge {
+        @JavascriptInterface
+        fun saveSession(accessToken: String, refreshToken: String, userJson: String) {
+            secureSessionStore.saveSession(accessToken, refreshToken, userJson)
+            runOnUiThread { CookieManager.getInstance().flush() }
+        }
+
+        @JavascriptInterface
+        fun getAccessToken(): String = secureSessionStore.getAccessToken()
+
+        @JavascriptInterface
+        fun getRefreshToken(): String = secureSessionStore.getRefreshToken()
+
+        @JavascriptInterface
+        fun getUserJson(): String = secureSessionStore.getUserJson()
+
+        @JavascriptInterface
+        fun clearSession() {
+            secureSessionStore.clear()
+            runOnUiThread {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
+        }
+
+        @JavascriptInterface
+        fun onSessionTerminated(message: String) {
+            secureSessionStore.clear()
+            val notice = message.ifBlank {
+                "Your session has been terminated by the administrator. Please login again."
+            }
+            runOnUiThread {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                Toast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
+                webViewRef?.loadUrl("$HOME_URL/login.html?reason=terminated")
+            }
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -96,6 +138,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        secureSessionStore = SecureSessionStore(applicationContext)
         enableEdgeToEdge()
         isConnectedState.value = hasActiveInternet()
         registerConnectivityObserver()
@@ -126,7 +169,10 @@ class MainActivity : ComponentActivity() {
                         isConnectedState.value = online
                         online
                     },
-                    onWebViewReady = { webViewRef = it },
+                    onWebViewReady = { wv ->
+                        wv.addJavascriptInterface(GranthakyaAuthBridge(), "GranthakyaAuth")
+                        webViewRef = wv
+                    },
                     onOpenExternal = ::openExternalUrl,
                     onFileChooser = { callback, intent ->
                         filePathCallback?.onReceiveValue(null)
@@ -143,6 +189,25 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Immediately re-validate active session when returning to app / after unlock
+        webViewRef?.evaluateJavascript(
+            "window.dispatchEvent(new Event('granthakya:resume'));",
+            null
+        )
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        CookieManager.getInstance().flush()
     }
 
     override fun onDestroy() {
@@ -345,9 +410,9 @@ private fun EGranthakyaAppScreen(
                         }
                     }
 
+                    onWebViewReady(this)
                     loadUrl(HOME_URL)
                     webViewInstance = this
-                    onWebViewReady(this)
                 }
             }
         )

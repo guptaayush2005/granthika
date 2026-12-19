@@ -6,7 +6,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -23,6 +23,7 @@ from app.models import (
     Role,
     User,
     UserProfile,
+    UserSession,
 )
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -31,6 +32,7 @@ from app.schemas.auth import (
     OtpResendRequest,
     OtpVerifyRequest,
     ProfileUpdateRequest,
+    RefreshTokenRequest,
     RegisterRequest,
     ResetPasswordRequest,
     TokenResponse,
@@ -38,7 +40,12 @@ from app.schemas.auth import (
 )
 from app.services.audit_service import log_audit
 from app.services.notification_service import create_notification, send_smtp_email
-from app.utils.deps import get_current_user, get_user_permissions
+from app.utils.deps import (
+    SESSION_TERMINATED_MESSAGE,
+    get_current_user,
+    get_user_permissions,
+    validate_active_session,
+)
 from app.utils.security import (
     create_access_token,
     create_refresh_token,
@@ -47,10 +54,13 @@ from app.utils.security import (
     generate_code,
     generate_numeric_otp,
     generate_reset_token,
+    generate_session_id,
     hash_otp,
     hash_password,
+    hash_token,
     verify_otp_hash,
     verify_password,
+    verify_token_hash,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication & Account"])
@@ -140,16 +150,58 @@ def _clear_auth_cookies(response: Response) -> None:
         response.delete_cookie(key=cookie_name, path="/")
 
 
-def _issue_session_response(user: User, db: Session, response: Response) -> TokenResponse:
+def _issue_session_response(
+    user: User,
+    db: Session,
+    response: Response,
+    request: Optional[Request] = None,
+    existing_session: Optional[UserSession] = None,
+) -> TokenResponse:
     summary = _build_user_summary(user, db)
-    token_payload = {"sub": str(user.id), "username": user.username, "role": summary.role_code}
+    now = _utc_now_naive()
+    expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    ip_addr = request.client.host if (request and request.client) else None
+    ua = request.headers.get("user-agent", "")[:250] if request else None
+
+    if existing_session is not None:
+        sess = existing_session
+        sess.last_seen_at = now
+        sess.expires_at = expires_at
+        if ip_addr:
+            sess.ip_address = ip_addr
+        if ua:
+            sess.user_agent = ua
+    else:
+        sess = UserSession(
+            session_id=generate_session_id(),
+            user_id=user.id,
+            refresh_token_hash="pending",
+            user_agent=ua,
+            ip_address=ip_addr,
+            is_revoked=False,
+            last_seen_at=now,
+            expires_at=expires_at,
+        )
+        db.add(sess)
+        db.flush()
+
+    token_payload = {
+        "sub": str(user.id),
+        "username": user.username,
+        "role": summary.role_code,
+        "sid": sess.session_id,
+    }
     access_token = create_access_token(token_payload)
     refresh_token = create_refresh_token(token_payload)
+    sess.refresh_token_hash = hash_token(refresh_token)
+    db.commit()
+
     csrf_token = _set_auth_cookies(response, access_token, refresh_token)
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         csrf_token=csrf_token,
+        session_id=sess.session_id,
         user=summary,
     )
 
@@ -411,7 +463,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     log_audit(db, user=user, action="auth.login", module="authentication", status="success", request=request)
     db.commit()
     db.refresh(user)
-    return _issue_session_response(user, db, response)
+    return _issue_session_response(user, db, response, request=request)
 
 
 @router.post("/register")
@@ -582,7 +634,7 @@ def verify_otp(payload: OtpVerifyRequest, request: Request, response: Response, 
         )
         db.commit()
         db.refresh(user)
-        session_data = _issue_session_response(user, db, response).model_dump()
+        session_data = _issue_session_response(user, db, response, request=request).model_dump()
         session_data["message"] = "Email verified successfully! Your account is now active."
         return session_data
 
@@ -625,20 +677,107 @@ def resend_otp(payload: OtpResendRequest, request: Request, db: Session = Depend
 
 
 @router.post("/refresh")
-def refresh_token(request: Request, response: Response, refresh_token: Optional[str] = None, db: Session = Depends(get_db)):
-    tok = refresh_token or request.cookies.get("eg_refresh_token")
+def refresh_token(
+    request: Request,
+    response: Response,
+    refresh_token: Optional[str] = None,
+    payload_body: Optional[RefreshTokenRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    tok = (
+        (payload_body.refresh_token if payload_body and payload_body.refresh_token else None)
+        or refresh_token
+        or request.cookies.get("eg_refresh_token")
+    )
     if not tok:
         raise HTTPException(status_code=401, detail="Refresh token not provided")
     payload = decode_token(tok)
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="Invalid refresh token type")
-    user = db.get(User, int(payload["sub"]))
+
+    user_id = int(payload["sub"])
+    sess = validate_active_session(db, payload.get("sid"), user_id)
+
+    # Refresh token rotation check — detect replay of an already-rotated token
+    if not verify_token_hash(tok, sess.refresh_token_hash):
+        sess.is_revoked = True
+        sess.revoked_reason = "token_reuse_detected"
+        sess.revoked_at = _utc_now_naive()
+        log_audit(
+            db,
+            action="auth.refresh_token_reuse",
+            module="authentication",
+            entity_type="session",
+            entity_id=sess.session_id,
+            status="failure",
+            request=request,
+        )
+        db.commit()
+        _clear_auth_cookies(response)
+        raise HTTPException(
+            status_code=401,
+            detail="Session invalidated due to token reuse. Please login again.",
+            headers={"X-Session-Status": "revoked"},
+        )
+
+    user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="Account no longer active")
+    if not user.is_verified:
+        raise HTTPException(status_code=403, detail="Email verification pending")
+    if not user.is_approved:
+        raise HTTPException(status_code=403, detail="Account is pending admin approval")
+
+    now = _utc_now_naive()
+    if not getattr(user, "is_permanent_active", True) and user.access_expires_at:
+        if _as_naive_utc(user.access_expires_at) <= now:
+            raise HTTPException(
+                status_code=403,
+                detail="Your 24-hour / timed access has expired. Contact Library Admin to activate your account.",
+            )
+
     role = db.get(Role, user.role_id)
-    new_access = create_access_token({"sub": str(user.id), "username": user.username, "role": role.code if role else "guest"})
-    csrf = _set_auth_cookies(response, new_access)
-    return {"access_token": new_access, "token_type": "bearer", "csrf_token": csrf}
+    tok_payload = {
+        "sub": str(user.id),
+        "username": user.username,
+        "role": role.code if role else "guest",
+        "sid": sess.session_id,
+    }
+    new_access = create_access_token(tok_payload)
+    new_refresh = create_refresh_token(tok_payload)
+    sess.refresh_token_hash = hash_token(new_refresh)
+    sess.last_seen_at = now
+    sess.expires_at = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    db.commit()
+
+    csrf = _set_auth_cookies(response, new_access, new_refresh)
+    return {
+        "access_token": new_access,
+        "refresh_token": new_refresh,
+        "token_type": "bearer",
+        "csrf_token": csrf,
+        "session_id": sess.session_id,
+    }
+
+
+@router.get("/session-status")
+def session_status(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sess: Optional[UserSession] = getattr(request.state, "session", None)
+    if sess is not None:
+        now = _utc_now_naive()
+        last = _as_naive_utc(sess.last_seen_at) if sess.last_seen_at else None
+        if last is None or (now - last).total_seconds() >= 60:
+            sess.last_seen_at = now
+            db.commit()
+    return {
+        "valid": True,
+        "user_id": current_user.id,
+        "session_id": getattr(request.state, "session_id", None),
+    }
 
 
 @router.post("/logout")
@@ -647,8 +786,42 @@ def logout(
     response: Response,
     db: Session = Depends(get_db),
 ):
+    raw_tokens = []
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        raw_tokens.append(auth_hdr[7:].strip())
+    if request.cookies.get("eg_access_token"):
+        raw_tokens.append(request.cookies.get("eg_access_token"))
+    if request.cookies.get("eg_refresh_token"):
+        raw_tokens.append(request.cookies.get("eg_refresh_token"))
+
+    revoked_sid = None
+    now = _utc_now_naive()
+    for raw in raw_tokens:
+        try:
+            payload = decode_token(raw)
+        except HTTPException:
+            continue
+        sid = payload.get("sid")
+        if sid:
+            sess = db.query(UserSession).filter(UserSession.session_id == sid).first()
+            if sess and not sess.is_revoked:
+                sess.is_revoked = True
+                sess.revoked_reason = "user_logout"
+                sess.revoked_at = now
+                revoked_sid = sid
+            break
+
     _clear_auth_cookies(response)
-    log_audit(db, action="auth.logout", module="authentication", status="success", request=request)
+    log_audit(
+        db,
+        action="auth.logout",
+        module="authentication",
+        entity_type="session" if revoked_sid else None,
+        entity_id=revoked_sid,
+        status="success",
+        request=request,
+    )
     db.commit()
     return {"message": "Signed out cleanly"}
 
@@ -882,28 +1055,65 @@ async def google_oauth_callback(
 
     role_obj = db.get(Role, user.role_id)
     _ensure_user_profile_and_member(db, user, role_obj.code if role_obj else "student")
+
+    now = _utc_now_naive()
+    sess = UserSession(
+        session_id=generate_session_id(),
+        user_id=user.id,
+        refresh_token_hash="pending",
+        user_agent=request.headers.get("user-agent", "")[:250],
+        ip_address=request.client.host if request.client else None,
+        is_revoked=False,
+        last_seen_at=now,
+        expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+    db.add(sess)
+    db.flush()
+
+    summary = _build_user_summary(user, db)
+    tok_payload = {
+        "sub": str(user.id),
+        "username": user.username,
+        "role": summary.role_code,
+        "sid": sess.session_id,
+    }
+    cb_access = create_access_token(tok_payload)
+    cb_refresh = create_refresh_token(tok_payload)
+    sess.refresh_token_hash = hash_token(cb_refresh)
+
     log_audit(db, user=user, action="auth.google_oauth", module="authentication", status="success", request=request)
     db.commit()
     db.refresh(user)
 
-    exchange_code = create_signed_ephemeral_token({"sub": str(user.id)}, token_type="oauth_exchange", expires_minutes=2)
+    exchange_code = create_signed_ephemeral_token(
+        {"sub": str(user.id), "sid": sess.session_id},
+        token_type="oauth_exchange",
+        expires_minutes=2,
+    )
     resp = RedirectResponse(url=f"/login.html?{urlencode({'oauth_code': exchange_code})}", status_code=302)
     resp.delete_cookie("eg_oauth_state", path="/")
-    summary = _build_user_summary(user, db)
-    tok_payload = {"sub": str(user.id), "username": user.username, "role": summary.role_code}
-    _set_auth_cookies(resp, create_access_token(tok_payload), create_refresh_token(tok_payload))
+    _set_auth_cookies(resp, cb_access, cb_refresh)
     return resp
 
 
 @router.post("/google/exchange", response_model=TokenResponse)
-def google_oauth_exchange(payload: GoogleExchangeRequest, response: Response, db: Session = Depends(get_db)):
+def google_oauth_exchange(
+    payload: GoogleExchangeRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     data = decode_token(payload.code)
     if data.get("type") != "oauth_exchange":
         raise HTTPException(status_code=401, detail="Invalid OAuth exchange code")
-    user = db.get(User, int(data["sub"]))
+    user_id = int(data["sub"])
+    user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User account unavailable")
-    return _issue_session_response(user, db, response)
+    existing_sess = None
+    if data.get("sid"):
+        existing_sess = validate_active_session(db, data.get("sid"), user_id)
+    return _issue_session_response(user, db, response, request=request, existing_session=existing_sess)
 
 
 @router.get("/me", response_model=UserSummary)
