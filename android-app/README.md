@@ -2,7 +2,7 @@
 
 - **App Name**: e-Granthakya
 - **Package Name**: `com.egranthakya.app`
-- **Target Website**: `https://granthika.onrender.com`
+- **Target Website**: `https://granthika-tawny.vercel.app`
 - **Version**: `1.0.0` (`versionCode = 1`)
 - **Min SDK**: Android 7.0 (API 24) | **Target / Compile SDK**: Android 15 (API 35)
 

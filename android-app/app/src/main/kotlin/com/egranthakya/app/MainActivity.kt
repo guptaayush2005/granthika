@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
-private const val HOME_URL = "https://granthika.onrender.com"
+private const val HOME_URL = "https://granthika-tawny.vercel.app"
 
 private val NavyDeep = Color(0xFF06101F)
 private val NavyMid = Color(0xFF0A192F)
@@ -398,7 +398,8 @@ private fun EGranthakyaAppScreen(
                                 return true
                             }
                             val host = request.url.host?.lowercase() ?: ""
-                            val stayInApp = host.endsWith("granthika.onrender.com") ||
+                            val stayInApp = host.endsWith("granthika-tawny.vercel.app") ||
+                                host.endsWith("granthika.onrender.com") ||
                                 host.endsWith("accounts.google.com") ||
                                 host.endsWith("accounts.youtube.com") ||
                                 host.endsWith("googleusercontent.com")
