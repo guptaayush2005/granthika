@@ -1,0 +1,22 @@
+# Exclude local dev, venv, secrets, Android build, and large files from Vercel deploy bundle
+.git
+.gitignore
+.dockerignore
+Dockerfile
+render.yaml
+start_app.ps1
+backend/.env
+backend/.venv
+backend/**/__pycache__
+**/__pycache__
+.pytest_cache
+tests
+android-app
+uploads
+docs
+*.db
+*.db-journal
+*.sqlite3
+*.log
+*.jks
+*.keystore
