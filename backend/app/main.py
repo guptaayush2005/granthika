@@ -213,6 +213,46 @@ def _sync_mysql_auth_and_personal_tables() -> None:
         """))
 
 
+def _sync_super_admin_from_env(db) -> None:
+    """Optionally sync Super Admin username & password from secure server env vars (no secrets in code)."""
+    sa_username = os.environ.get("SUPER_ADMIN_USERNAME", "").strip()
+    sa_password = os.environ.get("SUPER_ADMIN_PASSWORD", "")
+    if not sa_username or not sa_password:
+        return
+    from app.models.core import Role, User
+    from app.utils.security import hash_password, verify_password
+
+    sa_role = db.query(Role).filter(Role.code == "super_admin").first()
+    if not sa_role:
+        return
+    sa_user = (
+        db.query(User)
+        .filter(User.role_id == sa_role.id)
+        .order_by(User.id.asc())
+        .first()
+    )
+    if not sa_user:
+        return
+    changed = False
+    if sa_user.username != sa_username:
+        clash = db.query(User).filter(User.username == sa_username, User.id != sa_user.id).first()
+        if not clash:
+            sa_user.username = sa_username
+            changed = True
+    if not verify_password(sa_password, sa_user.password_hash):
+        sa_user.password_hash = hash_password(sa_password)
+        changed = True
+    if not (sa_user.is_active and sa_user.is_approved and sa_user.is_verified and sa_user.is_permanent_active):
+        sa_user.is_active = True
+        sa_user.is_approved = True
+        sa_user.is_verified = True
+        sa_user.is_permanent_active = True
+        sa_user.access_expires_at = None
+        changed = True
+    if changed:
+        db.commit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db_info = check_db_connection()
@@ -222,6 +262,7 @@ async def lifespan(app: FastAPI):
         db = SessionLocal()
         try:
             ensure_seed_data(db)
+            _sync_super_admin_from_env(db)
         finally:
             db.close()
     yield
