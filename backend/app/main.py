@@ -1,3 +1,4 @@
+import os
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -333,6 +334,9 @@ async def android_app_download():
 
     remote_url = settings.ANDROID_APK_DOWNLOAD_URL.strip()
     if remote_url:
+        # Vercel serverless functions have a 4.5 MB response payload limit; redirect straight to GitHub CDN
+        if os.environ.get("VERCEL"):
+            return RedirectResponse(url=remote_url, status_code=302)
         tmp_apk = Path(tempfile.gettempdir()) / filename
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client_http:

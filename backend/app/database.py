@@ -40,13 +40,19 @@ def _build_engine():
     kwargs = {"pool_pre_ping": True}
     if url.startswith("mysql"):
         url, ssl_args = _normalize_mysql_ssl(url)
+        connect_args = {
+            "connect_timeout": 8,
+            "read_timeout": 15,
+            "write_timeout": 15,
+        }
+        if ssl_args:
+            connect_args.update(ssl_args)
         kwargs.update({
             "pool_size": 10,
             "max_overflow": 20,
             "pool_recycle": 1800,
+            "connect_args": connect_args,
         })
-        if ssl_args:
-            kwargs["connect_args"] = ssl_args
     elif url.startswith("sqlite"):
         kwargs.update({"connect_args": {"check_same_thread": False}})
     return create_engine(url, **kwargs)
