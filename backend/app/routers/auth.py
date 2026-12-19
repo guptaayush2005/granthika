@@ -1,4 +1,5 @@
 import html
+import json
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -7,7 +8,7 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -914,14 +915,22 @@ def google_oauth_config():
 
 
 @router.get("/google/login")
-def google_oauth_login(request: Request):
+def google_oauth_login(
+    request: Request,
+    client: Optional[str] = Query(None),
+):
     if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google OAuth is not configured yet. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment variables.",
         )
     nonce = secrets.token_urlsafe(24)
-    state_token = create_signed_ephemeral_token({"nonce": nonce}, token_type="oauth_state", expires_minutes=10)
+    app_client = "android" if (client or "").strip().lower() == "android" else "web"
+    state_token = create_signed_ephemeral_token(
+        {"nonce": nonce, "app_client": app_client},
+        token_type="oauth_state",
+        expires_minutes=10,
+    )
     redirect_uri = _resolve_google_redirect_uri(request)
     query = urlencode(
         {
@@ -984,6 +993,14 @@ async def google_oauth_callback(
     db: Session = Depends(get_db),
 ):
     if error:
+        if state:
+            try:
+                sp = decode_token(state)
+                if sp.get("type") == "oauth_state" and sp.get("app_client") == "android":
+                    deep_err = f"egranthakya://auth?{urlencode({'oauth_error': error})}"
+                    return RedirectResponse(url=deep_err, status_code=302)
+            except HTTPException:
+                pass
         return RedirectResponse(url=f"/login.html?{urlencode({'oauth_error': error})}", status_code=302)
     if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
         return RedirectResponse(url="/login.html?oauth_error=google_not_configured", status_code=302)
@@ -1090,6 +1107,28 @@ async def google_oauth_callback(
         token_type="oauth_exchange",
         expires_minutes=2,
     )
+    if state_payload.get("app_client") == "android":
+        deep_link = f"egranthakya://auth?{urlencode({'oauth_code': exchange_code})}"
+        safe_link = html.escape(deep_link, quote=True)
+        bridge_html = (
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Returning to e-Granthakya...</title>"
+            "<style>body{font-family:Arial,sans-serif;background:#06101F;color:#fff;"
+            "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px;}"
+            ".card{max-width:360px;background:#0A192F;border:1px solid #C9A227;border-radius:16px;padding:28px;}"
+            "a.btn{display:inline-block;margin-top:16px;padding:12px 24px;background:#1D4ED8;color:#fff;"
+            "text-decoration:none;border-radius:10px;font-weight:700;}</style></head><body>"
+            "<div class='card'><h2 style='color:#C9A227;margin:0 0 8px;'>Sign-In Successful</h2>"
+            "<p style='color:#CBD5E1;font-size:14px;'>Returning you to the e-Granthakya app...</p>"
+            f"<a class='btn' href='{safe_link}'>Open e-Granthakya App</a></div>"
+            f"<script>window.location.replace({json.dumps(deep_link)});</script></body></html>"
+        )
+        # Do NOT store auth cookies in external Chrome; WebView completes session via /google/exchange
+        resp = HTMLResponse(content=bridge_html, status_code=200)
+        resp.delete_cookie("eg_oauth_state", path="/")
+        return resp
+
     resp = RedirectResponse(url=f"/login.html?{urlencode({'oauth_code': exchange_code})}", status_code=302)
     resp.delete_cookie("eg_oauth_state", path="/")
     _set_auth_cookies(resp, cb_access, cb_refresh)

@@ -82,6 +82,7 @@ private val GoldAccent = Color(0xFFC9A227)
 class MainActivity : ComponentActivity() {
 
     private var webViewRef: WebView? = null
+    private var pendingOAuthUrl: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var isConnectedState = mutableStateOf(true)
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
@@ -139,6 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         secureSessionStore = SecureSessionStore(applicationContext)
+        pendingOAuthUrl = extractOAuthCallbackUrl(intent)
         enableEdgeToEdge()
         isConnectedState.value = hasActiveInternet()
         registerConnectivityObserver()
@@ -172,6 +174,14 @@ class MainActivity : ComponentActivity() {
                     onWebViewReady = { wv ->
                         wv.addJavascriptInterface(GranthakyaAuthBridge(), "GranthakyaAuth")
                         webViewRef = wv
+                        val targetUrl = pendingOAuthUrl
+                        if (targetUrl != null) {
+                            pendingOAuthUrl = null
+                            wv.loadUrl(targetUrl)
+                            true
+                        } else {
+                            false
+                        }
                     },
                     onOpenExternal = ::openExternalUrl,
                     onFileChooser = { callback, intent ->
@@ -188,6 +198,34 @@ class MainActivity : ComponentActivity() {
                     onDownloadFile = ::enqueueDownload
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val callbackUrl = extractOAuthCallbackUrl(intent) ?: return
+        val wv = webViewRef
+        if (wv != null) {
+            wv.loadUrl(callbackUrl)
+        } else {
+            pendingOAuthUrl = callbackUrl
+        }
+    }
+
+    private fun extractOAuthCallbackUrl(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        if (uri.scheme?.lowercase() != "egranthakya" || uri.host?.lowercase() != "auth") {
+            return null
+        }
+        val oauthCode = uri.getQueryParameter("oauth_code")
+        val oauthError = uri.getQueryParameter("oauth_error")
+        return when {
+            !oauthCode.isNullOrBlank() ->
+                "$HOME_URL/login.html?oauth_code=${Uri.encode(oauthCode)}"
+            !oauthError.isNullOrBlank() ->
+                "$HOME_URL/login.html?oauth_error=${Uri.encode(oauthError)}"
+            else -> null
         }
     }
 
@@ -291,7 +329,7 @@ class MainActivity : ComponentActivity() {
 private fun EGranthakyaAppScreen(
     isOnline: Boolean,
     onCheckConnectivity: () -> Boolean,
-    onWebViewReady: (WebView) -> Unit,
+    onWebViewReady: (WebView) -> Boolean,
     onOpenExternal: (String) -> Unit,
     onFileChooser: (ValueCallback<Array<Uri>>, Intent) -> Boolean,
     onDownloadFile: (String, String, String, String) -> Unit,
@@ -398,9 +436,27 @@ private fun EGranthakyaAppScreen(
                                 return true
                             }
                             val host = request.url.host?.lowercase() ?: ""
-                            val stayInApp = host.endsWith("granthika-tawny.vercel.app") ||
-                                host.endsWith("granthika.onrender.com") ||
-                                host.endsWith("accounts.google.com") ||
+                            val path = request.url.path?.lowercase() ?: ""
+                            // Open Google OAuth in the real system browser (Chrome) so device Google accounts
+                            // appear cleanly without WebView OAuth restrictions, then deep-link back via egranthakya://auth
+                            val isAppHost = host.endsWith("granthika-tawny.vercel.app") ||
+                                host.endsWith("granthika.onrender.com")
+                            if (isAppHost && path == "/api/auth/google/login") {
+                                val extUri = request.url.buildUpon()
+                                    .apply {
+                                        if (request.url.getQueryParameter("client") == null) {
+                                            appendQueryParameter("client", "android")
+                                        }
+                                    }
+                                    .build()
+                                onOpenExternal(extUri.toString())
+                                return true
+                            }
+                            if (host.endsWith("accounts.google.com")) {
+                                onOpenExternal(url)
+                                return true
+                            }
+                            val stayInApp = isAppHost ||
                                 host.endsWith("accounts.youtube.com") ||
                                 host.endsWith("googleusercontent.com")
                             if (!stayInApp && (scheme == "http" || scheme == "https")) {
@@ -411,8 +467,10 @@ private fun EGranthakyaAppScreen(
                         }
                     }
 
-                    onWebViewReady(this)
-                    loadUrl(HOME_URL)
+                    val loadedDeepLink = onWebViewReady(this)
+                    if (!loadedDeepLink) {
+                        loadUrl(HOME_URL)
+                    }
                     webViewInstance = this
                 }
             }
